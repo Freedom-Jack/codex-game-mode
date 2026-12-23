@@ -16,7 +16,9 @@ struct App {
     Tray tray;
     Control controller;
     Watch watch;
-    ULONGLONG nextFull=0;
+    ULONGLONG nextFull=0,lastWarning=0;
+    std::vector<Target> watched;
+    bool priorWarn=false;
     UINT mode=Auto;
     bool soft=false,invalid=false,busy=false,failed=false,noMini=false,noShell=false;
     unsigned restoreErrors=0;
@@ -30,7 +32,10 @@ struct App {
             restoreErrors=controller.stop();
             logLine(cfg,L"restore errors="+std::to_wstring(restoreErrors));
         }
-        stats={};nextFull=0;watch=Watch{};
+        stats={};nextFull=0;watch=Watch{};watched.clear();
+    }
+    const wchar_t* win()const{
+        return autoMin()&&mode==Auto?controller.windowState():L"off";
     }
     void refresh(){
         const bool active=controller.active();
@@ -38,17 +43,21 @@ struct App {
         const Str state=active?L"已让行 · "+reason:mode==Off?L"已暂停":failed?L"未能启动保护":L"自动待命";
         const Str detail=active?(L"\n降优先级 "+std::to_wstring(stats.lowered)+L" 个  ·  限速 "+std::to_wstring(stats.capped)+L" 个"):L"";
         tray.update(warn||mode==Off?2:active?1:0,Str(TITLE)+L" | "+state+detail+(warn?L"\n部分功能受限，双击查看":L""));
-        wchar_t status[512]{};
+        wchar_t status[768]{};
         StringCchPrintfW(status,ARRAYSIZE(status),
-            L"mode=%s active=%d game=%s lowered=%u limited=%u cap=%d denied=%u fallback=%u configError=%d guardError=%d restoreErrors=%u tray=%d threads=%u groups=%u jobError=%lu minimized=%d autoMin=%d psCount=%u psBudget100=%u psMax=%d maxCap=%d load=%d pressure=%d heavy=%u lead=%d fastMs=%u adaptive=%d stagger=%d",
+            L"mode=%s active=%d game=%s lowered=%u limited=%u cap=%d denied=%u fallback=%u configError=%d guardError=%d restoreErrors=%u tray=%d threads=%u groups=%u jobError=%lu minimized=%d autoMin=%d psCount=%u psBudget100=%u psMax=%d maxCap=%d load=%d pressure=%d heavy=%u lead=%d fastMs=%u adaptive=%d stagger=%d mem=%d availMiB=%u win=%s tries=%u openFail=%u assignFail=%u fullFail=%u",
             mode==Off?L"off":mode==Force?L"on":L"auto",int(active),reason.empty()?L"-":reason.c_str(),
             stats.lowered,stats.capped,controller.effectiveCap(),stats.skipped,stats.limited,int(invalid),int(failed),restoreErrors,int(tray.shown),stats.threads,stats.groups,stats.error,
             int(controller.minimized()),int(autoMin()),stats.shells,stats.shellBudget,shellCap(),
-            cap(),stats.load,stats.level,stats.heavy,stats.lead,active?watch.period():0u,int(cfg.adaptive),int(cfg.stagger));
+            cap(),stats.load,stats.level,stats.heavy,stats.lead,active?watch.period():0u,int(cfg.adaptive),int(cfg.stagger),
+            stats.memLevel,stats.avail,win(),controller.attempts(),stats.openFail,stats.assignFail,stats.full);
         SetWindowTextW(window,status);
-        Str key=state+L"/"+std::to_wstring(cap())+L"/"+(warn?L"warn":L"ok");
-        if(key!=previous){
+        Str key=state+L"/"+std::to_wstring(cap())+L"/"+win();
+        auto now=GetTickCount64();
+        if(key!=previous||(warn!=priorWarn&&(!lastWarning||now-lastWarning>=15000))){
             logLine(cfg,status);previous=key;
+            if(warn!=priorWarn)lastWarning=now;
+            priorWarn=warn;
         }
     }
     void tick(bool periodic=false){
@@ -56,9 +65,11 @@ struct App {
         busy=true;
         const auto now=GetTickCount64();
         Table t;
-        bool fast=periodic&&controller.healthy()&&now<nextFull&&!watch.changed(cfg);
-        bool good=fast||mode==Off||snapshot(t);
+        bool fast=periodic&&controller.healthy()&&now<nextFull&&!watch.changed(cfg,&t);
+        bool good=fast||mode==Off||!t.empty()||
+            (controller.active()?watch.full(cfg,t):snapshot(t));
         if(fast){
+            controller.updateWindow(watched,detector.gameId,autoMin()&&mode==Auto);
             stats=controller.update({},false);
         }else if(good){
             nextFull=now+1800;
@@ -66,11 +77,11 @@ struct App {
             if(controller.active()&&(reason.empty()||!controller.healthy()))release();
             failed=false;
             if(!reason.empty()){
-                if(controller.active()||controller.start(cap(),shellCap(),cfg.adaptive,cfg.stagger)){
-                    auto targets=classify(t,cfg);
-                    watch.reset(targets);
-                    controller.updateWindow(targets,mode==Auto?detector.gameId:0,autoMin()&&mode==Auto);
-                    stats=controller.update(targets);
+                if(controller.active()||controller.start(cap(),shellCap(),cfg.adaptive,cfg.stagger,cfg.memory)){
+                    watched=classify(t,cfg);
+                    watch.reset(watched,&t);
+                    controller.updateWindow(watched,detector.gameId,autoMin()&&mode==Auto);
+                    stats=controller.update(watched);
                 }else failed=true;
             }
         }
@@ -92,14 +103,22 @@ struct App {
             s+=L"\n重负载组　"+std::to_wstring(stats.heavy);
             s+=stats.lead>=0?L"（轮流优先）":L"";
         }
+        if(stats.memLevel||stats.avail){
+            s+=L"\n可用内存　"+std::to_wstring(stats.avail)+L" MiB";
+            s+=stats.memLevel==2?L"（紧张）":stats.memLevel?L"（偏低）":L"";
+        }
         wchar_t shellInfo[180]{};
         StringCchPrintfW(shellInfo,ARRAYSIZE(shellInfo),
             L"\n其中 PowerShell　%u 个，当前合计配额 %u.%02u%%\n自动最小化　%s",
             stats.shells,stats.shellBudget/100,stats.shellBudget%100,
-            controller.minimized()?L"窗口已收起":autoMin()&&mode==Auto?L"启用":L"关闭");
+            controller.minimized()?L"窗口已收起":eq(win(),L"reopened")?L"已手动展开":
+            eq(win(),L"already")?L"原先已收起":eq(win(),L"retry")?L"等待重试":
+            eq(win(),L"failed")?L"本轮未成功":autoMin()&&mode==Auto?L"启用":L"关闭");
         s+=shellInfo;
         if(controller.active()&&cap()&&!controller.effectiveCap())s+=L"\n系统不支持当前限制，已退回优先级模式。";
         if(stats.limited)s+=L"\n无法加入限速组　"+std::to_wstring(stats.limited);
+        if(stats.limited)s+=L"（打开失败 "+std::to_wstring(stats.openFail)+L"，入组失败 "+
+            std::to_wstring(stats.assignFail)+L"，无空组 "+std::to_wstring(stats.full)+L"）";
         if(stats.skipped)s+=L"\n无权限或已退出　"+std::to_wstring(stats.skipped);
         if(restoreErrors)s+=L"\n未确认恢复　"+std::to_wstring(restoreErrors);
         s+=L"\n\n内置游戏　鸣潮、蓝色星原\nSteam 游戏库及全屏 Unity / Unreal 识别　";
@@ -155,7 +174,8 @@ struct App {
         DestroyMenu(m);PostMessageW(window,WM_NULL,0,0);execute(id);
     }
 } app;
-void CALLBACK onFocus(HWINEVENTHOOK,DWORD,HWND,LONG,LONG,DWORD,DWORD){
+void CALLBACK onFocus(HWINEVENTHOOK,DWORD,HWND fg,LONG,LONG,DWORD,DWORD){
+    if(window&&app.mode==Auto&&app.controller.active())app.controller.onForeground(fg);
     if(window&&app.mode==Auto&&!app.controller.active())SetTimer(window,FOCUS,500,nullptr);
 }
 LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM w,LPARAM l){
@@ -196,7 +216,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int){
     HWND old=FindWindowW(CLASS_NAME,nullptr);
     if(cmd==L"--status"){
         if(!old){output(L"not-running");return 2;}
-        wchar_t buf[512]{};GetWindowTextW(old,buf,ARRAYSIZE(buf));output(buf);return 0;
+        wchar_t buf[768]{};GetWindowTextW(old,buf,ARRAYSIZE(buf));output(buf);return 0;
     }
     UINT requested=cmd==L"--auto"?Auto:cmd==L"--on"?Force:cmd==L"--off"?Off:cmd==L"--exit"?Exit:cmd==L"--reload"?Reload:0;
     if(!cmd.empty()&&!requested)return 1;

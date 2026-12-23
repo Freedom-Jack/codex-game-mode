@@ -75,6 +75,56 @@ int gamePolicy(){
     CHECK(bound);
     return 0;
 }
+int policyV13(){
+    Config settings;
+    CHECK(settings.memory);
+    CHECK(SettingsReader(LR"({"dynamicDetection":true,"logEnabled":false,"extraGames":[],"excludeTools":[],"cpuCapPercent":15,"adaptiveBudget":true,"staggerHeavyTasks":true,"memoryAware":false})").parse(settings));
+    CHECK(!settings.memory);
+    CHECK(!SettingsReader(LR"({"dynamicDetection":true,"logEnabled":false,"extraGames":[],"excludeTools":[],"cpuCapPercent":15,"memoryAware":1})").parse(settings));
+    MemoryPressure m;
+    m.observe(16200,1000,1000);CHECK(m.level==0);
+    m.observe(16200,1000,1150);CHECK(m.level==0);
+    m.observe(16200,2000,2000);CHECK(m.level==0);
+    m.observe(16200,1400,3000);m.observe(16200,1300,4000);
+    CHECK(m.level==1&&m.limit(15)==8&&m.limit(5)==5);
+    m.observe(16200,1030,5000);m.observe(16200,1010,6000);
+    CHECK(m.level==2&&m.limit(15)==5&&m.limit(0)==0);
+    m.observe(16200,1340,7000);m.observe(16200,1450,8000);
+    m.observe(16200,1500,12000);CHECK(m.level==2);
+    m.observe(16200,1500,13000);CHECK(m.level==1);
+    m.observe(16200,1820,14000);m.observe(16200,1800,19000);CHECK(m.level==0);
+    m.observe(16200,420,20000);m.observe(16200,420,21000);CHECK(m.level==2);
+    m.observe(16200,410,31000);CHECK(m.level==0);
+    m.observe(0,0,32000);CHECK(m.level==0&&m.available==0);
+    m.observe(65000,2700,33000);m.observe(65000,2700,34000);CHECK(m.level==0);
+    Rotation rotation;
+    bool hot[GROUPS]={true,true},ps[GROUPS]{};
+    for(ULONGLONG now:{1000ULL,3150ULL,4000ULL}){
+        int a[GROUPS]={250,250};
+        rotation.distribute(a,hot,ps,500,now,true);
+        CHECK(rotation.lead==(now==4000?1:0)&&a[0]+a[1]==500&&a[0]&&a[1]);
+    }
+    Admission a;
+    for(unsigned i=0;i<9;i++){
+        auto now=a.next;
+        a.failed(Miss::Open,ERROR_ACCESS_DENIED,now);
+        CHECK(a.next-now==std::min(1800u<<i,28800u));
+        CHECK(!a.due(a.next-1,true)&&a.due(a.next,false));
+    }
+    a.failed(Miss::Full,ERROR_ACCESS_DENIED,53000);
+    CHECK(a.due(53001,true)&&!a.due(53001,false));
+    a.failed(Miss::Assign,ERROR_ACCESS_DENIED,62000);CHECK(!a.due(62001,true));
+    FocusGate g;
+    CHECK(!g.ready(2,2,1000));CHECK(g.ready(2,2,2600));
+    g.failure(2600);CHECK(!g.ready(2,2,4399));CHECK(g.ready(2,2,4400));
+    g.failure(4400);CHECK(!g.ready(2,2,7999));CHECK(g.ready(2,2,8001));
+    g.failure(8001);CHECK(!g.ready(2,2,99999)&&g.tried&&g.attempts==3);
+    CHECK(childRole(Role::None,L"pwsh.exe")==Role::None);
+    CHECK(childRole(Role::None,L"pytest.exe")==Role::None);
+    CHECK(childRole(Role::Shell,L"pythonw.exe")==Role::None);
+    CHECK(childRole(Role::Helper,L"python.exe")==Role::None);
+    return 0;
+}
 int policyV12(){
     Config cfg;
     CHECK(cfg.adaptive&&cfg.stagger);
@@ -136,6 +186,18 @@ int watchTest(const Str& exe){
     bool found=false;
     for(int n=0;n<3&&!found;++n)found=w.changed(cfg);
     CHECK(found);
+    Table current;
+    CHECK(w.full(cfg,current));
+    auto seen=findProc(current,a.target().pid);
+    CHECK(seen&&seen->pp==parent.pid&&seen->name==L"pytest.exe");
+    Table handoff;
+    w.reset({parent});
+    for(int i=0;i<3&&handoff.empty();i++)w.changed(cfg,&handoff);
+    CHECK(findProc(handoff,a.target().pid));
+    CHECK(descendants(handoff,cfg,{parent}).size()==2);
+    CHECK(descendants(handoff,cfg,{}).empty());
+    w.reset({parent},&current);
+    for(int i=0;i<3;i++)CHECK(!w.changed(cfg));
     std::printf("candidate scan %u ms\n",w.period());
     w.reset({parent,a.target()});
     for(int n=0;n<3;n++)CHECK(!w.changed(cfg));
@@ -328,7 +390,7 @@ int wmain(int argc,wchar_t** argv){
         }
         return 2;
     }
-    if(policy()||gamePolicy()||policyV12())return 1;
+    if(policy()||gamePolicy()||policyV12()||policyV13())return 1;
     Str dir=folder()+L"\\fixture-"+std::to_wstring(GetCurrentProcessId());
     CHECK(CreateDirectoryW(dir.c_str(),nullptr));
     Str exe=dir+L"\\pytest.exe";CHECK(CopyFileW(selfPath().c_str(),exe.c_str(),TRUE));

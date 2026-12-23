@@ -57,7 +57,7 @@ inline bool writeBytes(HANDLE f,const std::string& s){
     DWORD n=0;return WriteFile(f,s.data(),DWORD(s.size()),&n,nullptr)&&n==s.size();
 }
 struct Config {
-    bool dynamic=true,log=true,minimize=true,adaptive=true,stagger=true;
+    bool dynamic=true,log=true,minimize=true,adaptive=true,stagger=true,memory=true;
     int cap=15,shellCap=5;
     Names games,excluded;
 };
@@ -110,6 +110,7 @@ public:
             else if(key==L"logEnabled"){if(!flag(t.log))return false;}
             else if(key==L"extraGames"){if(!list(t.games))return false;}
             else if(key==L"excludeTools"){if(!list(t.excluded))return false;}
+            else if(key==L"memoryAware"){if(!flag(t.memory))return false;}
             else if(key==L"adaptiveBudget"){if(!flag(t.adaptive))return false;}
             else if(key==L"staggerHeavyTasks"){if(!flag(t.stagger))return false;}
             else if(key==L"minimizeCodex"){if(!flag(t.minimize))return false;}

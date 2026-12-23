@@ -4,6 +4,7 @@
   "powerShellCapPercent": 5,
   "minimizeCodex": true,
   "adaptiveBudget": true,
+  "memoryAware": true,
   "staggerHeavyTasks": true,
   "extraGames": [],
   "excludeTools": [],
