@@ -12,9 +12,43 @@
 
 **Keep playing while OpenAI Codex builds and tests your code.** This lightweight Windows tray app gives local Codex tools a shared CPU budget when a game starts. Quit the game and normal scheduling resumes.
 
-Native C++17 · Runs offline · No driver or admin rights required
+| <img src="docs/tray-standby.svg" width="22" height="22" alt="Blue"> Standby | <img src="docs/tray-active.svg" width="22" height="22" alt="Green"> Active | <img src="docs/tray-paused.svg" width="22" height="22" alt="Amber"> Paused or limited |
+| :---: | :---: | :---: |
+| Waiting for a game | Codex tools yield CPU time | Double-click for details |
+
+## Performance snapshot · [v1.4](https://github.com/Freedom-Jack/codex-game-mode/tree/v1.4.0)
+
+**Tray app + recovery helper** · **0.069%** of system CPU on average · **2.67 MiB** private working set at the last reading
+
+We sampled both processes for 23 seconds during gameplay. All measurements here come from one Windows PC.
+
+### Three jobs, one 5% CPU budget
+
+With a game in the foreground, three sorting jobs built indexes in chunks. We simulated low memory and changed only the scheduling policy. Each policy ran **8 times**. The table shows the averages. All **48 output checksums** matched across runs.
+
+| Three jobs combined | Standard rotation | Memory staggering | Change |
+| :--- | ---: | ---: | ---: |
+| Peak private commit | 19.15 MiB | **11.92 MiB** | **−37.7%** |
+| Peak working set | 35.16 MiB | **27.94 MiB** | **−20.5%** |
+| First job finished | 1.23 s | **0.60 s** | **−50.7%** |
+| All three finished | 2.44 s | **2.74 s** | **+12.3%** |
+
+The first job finished sooner, but the full batch took **0.30 s longer**. We saw **no consistent improvement in game frame times**.
+
+<details>
+<summary><strong>Test setup, CPU comparison and how to reproduce the results</strong></summary>
+
+- **App overhead.** The two processes averaged 23.60 MiB of combined working set including shared pages, which can be counted twice. A separate 69-second sample put average CPU usage at 0.068%.
+- **Worker memory.** The table covers only the three test processes. Private commit measures memory Windows has committed to them. Working set counts resident pages. We sampled about every 40 ms, took the peak of the three jobs’ combined usage in each run and averaged those peaks. In an earlier build with jobs that allocated all memory up front, peak private commit stayed near 27.18 MiB under both policies.
+- **CPU cap, separate earlier test.** A Python task averaged 7.86% of system CPU with scheduling paused and 4.55% with it active (two runs each). Elapsed time rose from 1.48 s to 3.43 s and total CPU time from 1.39 s to 1.86 s. All 1,144 result checks passed.
+- **Frame times.** In one batch, the share of measured time in frame intervals over 50 ms rose from 18.0% to 22.5% with staggering. In the other batch it was 0% for both. Scenes varied and the combined observation window was about 37 seconds. These runs cannot establish an FPS gain.
+- **Method.** We ran two batches, each in A/B/B/A order twice. A was standard rotation and B enabled `memoryStagger`. Changes use unrounded means. Run `.\build.ps1 -Benchmark` to repeat one batch of the [worker comparison](tests/stagger_bench.cpp). For [app overhead](tests/measure.ps1), start your local build and run `.\tests\measure.ps1 -Duration 30`. Frame capture requires a separate tool.
+
+</details>
 
 ## Quick start
+
+Native C++17 · Runs offline · No driver or admin rights required
 
 1. [Download the portable ZIP](https://github.com/Freedom-Jack/codex-game-mode/releases/latest), extract it and run `CodexGameMode.exe`. The executable is unsigned. You can also [build from source](#build-and-test).
 2. Launch a game. The controller icon in the Windows notification area turns green when scheduling is active.
