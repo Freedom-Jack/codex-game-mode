@@ -4,6 +4,12 @@
 
 轻量 Windows x64 托盘程序。在游戏运行期间给 Codex 本地开发任务降低 CPU 调度优先级，并给可管理的开发进程设置合计 CPU 预算。完全本地运行，无需联网、管理员权限、驱动或常驻脚本。程序不打开游戏进行写入，不注入游戏，不调整游戏画质、系统电源方案或 Codex 配置。
 
+## 界面语言
+
+托盘菜单、悬浮提示、状态窗口和警告默认跟随 Windows 显示语言。中文系统使用简体中文，其他语言使用英语。
+
+右键单击托盘手柄，打开「语言」，选择「跟随系统」「简体中文」或「English」。如果当前是英文界面，选择「Language」下的「简体中文」。切换立即生效，当前运行模式和 CPU 预算保持不变。程序会把选择保存在同目录的 `CodexGameMode.ini` 中。目录不可写时，选择仅在本次运行有效。升级时请保留该文件及 `config.json`。
+
 ## 日常使用
 
 运行 CodexGameMode.exe，默认自动识别。任务栏右侧或隐藏图标中会出现小手柄。双击查看运行状态，右键打开菜单。重复运行不会开第二个托盘实例。
@@ -66,6 +72,8 @@
 ## 开发与验证
 
 需要 Visual Studio 2019 或更新版本的 x64 C++ Build Tools、Windows 10/11 SDK 和 PowerShell。运行 .\build.ps1 -Test，程序和测试在 build 目录生成。测试使用本地隔离进程，包含主动退出、子进程、CPU 速率和恢复测试。生产程序无测试专用目标入口。
+
+状态字段 `lang` 显示当前界面语言，取值为 `zh-CN` 或 `en`。中文界面保留原有游戏名称，英文界面使用 `AzurPromilia`、`WutheringWaves` 等标识。命令行参数和数字字段在两种语言下通用。
 
 命令行支持 --steam-check（只显示已识别的 Steam 游戏目录数量）、--probe（只读探测）、--status（状态）、--off、--auto、--on、--reload 和 --exit。在 PowerShell 中可以运行 .\CodexGameMode.exe --status | Out-String。limited 是加入硬限制的进程数，cap 是当前生效的 CPU 总预算，maxCap 是最高预算，threads 是本轮跟踪的调度线程数。denied、fallback、restoreErrors 分别指跳过、无法加入限速组和恢复未确认的数量。
 

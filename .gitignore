@@ -16,3 +16,4 @@
 *.local.json
 .env
 .env.*
+/CodexGameMode.ini

@@ -10,6 +10,7 @@ static BOOL testMemoryReading(LPMEMORYSTATUSEX m){
 #include "../src/control.h"
 #undef GlobalMemoryStatusEx
 #include "../src/watch.h"
+#include "../src/ui.h"
 static unsigned tests=0;
 #define CHECK(x) do{ ++tests; if(!(x)){std::printf("FAIL line %d, error %lu: %s\n",__LINE__,GetLastError(),#x);std::fflush(stdout);return 1;} }while(0)
 Handle spawn(const Str& path,const Str& flags,bool inherit=false,Handle* thread=nullptr){
@@ -329,11 +330,11 @@ int policy(){
     CHECK(!SettingsReader(LR"({"logEnabled":true,"logEnabled":false})").parse(c));
     CHECK(c.cap==15&&!c.log);
     Detector d;DWORD pid=GetCurrentProcessId();
-    CHECK(d.detect({{pid,1,L"azurpromilia.exe"}},c)==L"蓝色星原");
-    CHECK(d.detect({{pid,1,L"launcher.exe"}},c).empty());
-    CHECK(d.detect({{pid,1,L"example.exe"}},c)==L"自定义游戏");
-    CHECK(d.detect({{pid,7,L"client-win64-shipping.exe"},{7,1,L"wuthering waves.exe"}},c)==L"鸣潮");
-    CHECK(d.detect({{pid,7,L"client-win64-shipping.exe"},{7,1,L"unknown.exe"}},c).empty());
+    CHECK(d.detect({{pid,1,L"azurpromilia.exe"}},c)==Game::Azur);
+    CHECK(d.detect({{pid,1,L"launcher.exe"}},c)==Game::None);
+    CHECK(d.detect({{pid,1,L"example.exe"}},c)==Game::Custom);
+    CHECK(d.detect({{pid,7,L"client-win64-shipping.exe"},{7,1,L"wuthering waves.exe"}},c)==Game::Waves);
+    CHECK(d.detect({{pid,7,L"client-win64-shipping.exe"},{7,1,L"unknown.exe"}},c)==Game::None);
     CHECK(wuIdentity(L"",L"f:\\kuro\\wuthering waves game\\client\\a.exe",L""));
     CHECK(engineClass(L"UnityWndClass")&&engineClass(L"UnrealWindow")&&!engineClass(L"Chrome_WidgetWin_1"));
     CHECK(coversMonitor({0,0,1920,1080},{0,0,1920,1080})&&!coversMonitor({0,0,1024,768},{0,0,1920,1080}));
@@ -490,6 +491,88 @@ int crashTest(const Str& exe){
     CHECK(GetThreadPriority(w.thread.h)==THREAD_PRIORITY_NORMAL);
     return 0;
 }
+static Str menuText(HMENU m,UINT id){
+    wchar_t s[128]{};
+    GetMenuStringW(m,id,s,ARRAYSIZE(s),MF_BYCOMMAND);
+    return s;
+}
+static bool hasHan(const Str& s){return s.find_first_of(L"中文")!=Str::npos||
+    std::any_of(s.begin(),s.end(),[](wchar_t c){return c>=0x3400&&c<=0x9fff;});}
+int languageTest(const Str& dir){
+    const Str file=dir+L"\\CodexGameMode.ini";
+    Language ui;
+    CHECK(Language::read(file)==LangSystem);
+    CHECK(GetFileAttributesW(file.c_str())==INVALID_FILE_ATTRIBUTES);
+    ui.select(LangSystem,0x0804);CHECK(ui.chinese);
+    ui.select(LangSystem,0x0404);CHECK(ui.chinese);
+    ui.select(LangSystem,0x0409);CHECK(!ui.chinese);
+    ui.select(LangSystem,0x0411);CHECK(!ui.chinese);
+    CHECK(WritePrivateProfileStringW(L"Interface",L"Language",L"unknown",file.c_str()));
+    CHECK(Language::read(file)==LangSystem);
+    Config cfg;Stats s{};
+    s.lowered=s.threads=1;s.shellBudget=468;s.shells=1;
+    s.focus=2;s.peers=1;s.memLevel=2;s.avail=914;s.lead=2;s.heavy=2;
+    s.limited=3;s.assignFail=s.openFail=s.full=1;s.skipped=2;
+    for(UINT choice:{LangEnglish,LangChinese,LangSystem}){
+        ui.select(choice,choice==LangChinese?0x0409:0x0804);
+        CHECK(ui.chinese==(choice!=LangEnglish));
+        CHECK(ui.save(file));
+        CHECK(Language::read(file)==choice);
+        CHECK(!ui.save(dir+L"\\missing\\unwritable.ini"));
+        CHECK(Language::read(file)==choice);
+        CHECK(hasHan(ui.title())==ui.chinese);
+        CHECK(Str(ui.code())==(ui.chinese?L"zh-CN":L"en"));
+        HMENU menu=ui.menu(Auto,cfg,true,true,false,1);CHECK(menu);
+        CHECK(GetMenuDefaultItem(menu,FALSE,0)==Info);
+        CHECK(menuText(menu,Soft)==(ui.chinese?L"仅降低优先级":L"Priority only"));
+        CHECK(menuText(menu,Off)==(ui.chinese?L"暂停并恢复原速":L"Pause and restore"));
+        for(UINT id:{Info,Auto,Force,Off,Minimize,Shell,Soft,StartLogin,Edit,Reload,Exit}){
+            Str label=menuText(menu,id);
+            CHECK(!label.empty()&&hasHan(label)==ui.chinese);
+        }
+        HMENU sub=nullptr;
+        for(int j=0;j<GetMenuItemCount(menu);j++)if(auto h=GetSubMenu(menu,j)){
+            sub=h;
+            wchar_t name[64]{};GetMenuStringW(menu,j,name,64,MF_BYPOSITION);
+            CHECK(Str(name)==(ui.chinese?L"语言":L"Language"));
+        }
+        CHECK(sub&&GetMenuItemCount(sub)==3);
+        CHECK(menuText(sub,LangEnglish)==L"English"&&menuText(sub,LangChinese)==L"简体中文");
+        CHECK(hasHan(menuText(sub,LangSystem))==ui.chinese);
+        for(UINT id:{LangEnglish,LangChinese,LangSystem})
+            CHECK(bool(GetMenuState(sub,id,MF_BYCOMMAND)&MF_CHECKED)==(id==choice));
+        CHECK(GetMenuState(menu,Auto,MF_BYCOMMAND)&MF_CHECKED);
+        CHECK(GetMenuState(menu,StartLogin,MF_BYCOMMAND)&MF_CHECKED);
+        CHECK(DestroyMenu(menu));
+        menu=ui.menu(Off,cfg,false,false,true,-1);CHECK(menu);
+        CHECK(GetMenuState(menu,Off,MF_BYCOMMAND)&MF_CHECKED);
+        CHECK(GetMenuState(menu,Soft,MF_BYCOMMAND)&MF_CHECKED);
+        for(UINT id:{Minimize,Shell,StartLogin})CHECK(GetMenuState(menu,id,MF_BYCOMMAND)&MF_GRAYED);
+        CHECK(DestroyMenu(menu));
+        for(Game game:{Game::Azur,Game::Waves,Game::Steam,Game::Fullscreen,Game::Custom,Game::Manual}){
+            StatusView status{ui,s,game,Auto,true,false,true,1};
+            CHECK(hasHan(ui.game(game))==ui.chinese);
+            CHECK(hasHan(ui.token(game))==ui.chinese);
+            CHECK(ui.chinese||!wcschr(ui.token(game),L' '));
+            Str tip=status.tip(status.state(),true);
+            CHECK(tip.size()<128&&hasHan(tip)==ui.chinese);
+            Str report=status.report(cfg,15,5,L"reopened",false);
+            CHECK(report.find(ui.game(game))!=Str::npos);
+            CHECK(hasHan(report)==ui.chinese);
+            CHECK(report.find(L"4.68%")!=Str::npos&&report.find(L"914 MiB")!=Str::npos);
+            CHECK(report.find(ui.chinese?L"1 个进程 · 1 个线程":L"1 process · 1 thread")!=Str::npos);
+        }
+        for(auto state:{L"wait",L"pending",L"hidden",L"already",L"reopened",L"retry",L"closed",L"failed",L"off",L"skip"})
+            CHECK(hasHan(ui.windowLabel(state,false))==ui.chinese);
+        for(UINT mode:{Auto,Off,Force}){
+            StatusView status{ui,s,Game::None,mode,false,mode==Force,true,2};
+            CHECK(hasHan(status.state())==ui.chinese);
+            CHECK(hasHan(status.report(cfg,0,0,L"off",false))==ui.chinese);
+        }
+    }
+    CHECK(DeleteFileW(file.c_str()));
+    return 0;
+}
 int wmain(int argc,wchar_t** argv){
     if(argc>1){
         Str op=argv[1];
@@ -505,6 +588,7 @@ int wmain(int argc,wchar_t** argv){
     if(policy()||gamePolicy()||policyV12()||policyV13()||policyV14())return 1;
     Str dir=folder()+L"\\fixture-"+std::to_wstring(GetCurrentProcessId());
     CHECK(CreateDirectoryW(dir.c_str(),nullptr));
+    CHECK(languageTest(dir)==0);
     Str exe=dir+L"\\pytest.exe";CHECK(CopyFileW(selfPath().c_str(),exe.c_str(),TRUE));
     int rc=processes(exe)||capTest(exe)||crashTest(exe)||reusedSlots(exe)||shellPolicy(exe)||watchTest(exe)||bursts(exe)||staggerTest(exe);
     DeleteFileW(exe.c_str());RemoveDirectoryW(dir.c_str());

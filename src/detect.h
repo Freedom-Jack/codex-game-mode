@@ -32,11 +32,12 @@ inline bool coversMonitor(RECT a,RECT b){
     return a.left<=b.left+2&&a.top<=b.top+2&&a.right>=b.right-2&&a.bottom>=b.bottom-2;
 }
 inline DWORD windowPid(HWND h){DWORD id=0;if(h)GetWindowThreadProcessId(h,&id);return id;}
+enum class Game {None,Azur,Waves,Custom,Steam,Fullscreen,Manual};
 struct Detector {
     steam::Catalog library;
     HWND dynamicWindow=nullptr;
     DWORD dynamicId=0,gameId=0;
-    Str found(DWORD id,const wchar_t* name){gameId=id;return name;}
+    Game found(DWORD id,Game name){gameId=id;return name;}
     // Title is inspected only for the ambiguous UE executable, never logged.
     static BOOL CALLBACK matchWindow(HWND w,LPARAM arg){
         if(windowPid(w)==DWORD(arg)&&IsWindowVisible(w)){
@@ -45,34 +46,34 @@ struct Detector {
         }
         return TRUE;
     }
-    Str detect(const Table& t,const Config& cfg){
+    Game detect(const Table& t,const Config& cfg){
         gameId=0;
         for(auto& p:t){
-            if(p.name==L"azurpromilia.exe"&&sameSession(p.id))return found(p.id,L"蓝色星原");
+            if(p.name==L"azurpromilia.exe"&&sameSession(p.id))return found(p.id,Game::Azur);
             if(p.name==L"client-win64-shipping.exe"&&sameSession(p.id)){
                 auto parent=findProc(t,p.pp);
-                if(parent&&wuIdentity(parent->name,L"",L""))return found(p.id,L"鸣潮");
+                if(parent&&wuIdentity(parent->name,L"",L""))return found(p.id,Game::Waves);
                 Handle query(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,p.id));
                 if((query&&wuIdentity(L"",lower(pathOf(query.h)),L""))||
-                   !EnumWindows(matchWindow,LPARAM(p.id)))return found(p.id,L"鸣潮");
+                   !EnumWindows(matchWindow,LPARAM(p.id)))return found(p.id,Game::Waves);
             }
-            if(contains(cfg.games,p.name)&&sameSession(p.id))return found(p.id,L"自定义游戏");
+            if(contains(cfg.games,p.name)&&sameSession(p.id))return found(p.id,Game::Custom);
         }
-        if(!cfg.dynamic){dynamicWindow=nullptr;return L"";}
-        if(library.active())return found(library.id,L"Steam 游戏");
+        if(!cfg.dynamic){dynamicWindow=nullptr;return Game::None;}
+        if(library.active())return found(library.id,Game::Steam);
         // Keep protection when the user Alt-Tabs. A new window needs a new full-screen match.
-        if(dynamicWindow&&windowPid(dynamicWindow)==dynamicId&&findProc(t,dynamicId))return found(dynamicId,L"全屏游戏");
+        if(dynamicWindow&&windowPid(dynamicWindow)==dynamicId&&findProc(t,dynamicId))return found(dynamicId,Game::Fullscreen);
         dynamicWindow=nullptr;
         HWND w=GetForegroundWindow();DWORD pid=windowPid(w);
-        if(!w||!pid||!IsWindowVisible(w)||IsIconic(w))return L"";
+        if(!w||!pid||!IsWindowVisible(w)||IsIconic(w))return Game::None;
         auto foreground=findProc(t,pid);
-        if(!foreground||!steam::gameImage(foreground->name))return L"";
+        if(!foreground||!steam::gameImage(foreground->name))return Game::None;
         wchar_t cls[80]{};GetClassNameW(w,cls,ARRAYSIZE(cls));
-        if(!engineClass(cls))return L"";
+        if(!engineClass(cls))return Game::None;
         RECT r{};MONITORINFO mi{};mi.cbSize=sizeof(mi);
         if(!GetWindowRect(w,&r)||!GetMonitorInfoW(MonitorFromWindow(w,MONITOR_DEFAULTTONULL),&mi)||
-           !coversMonitor(r,mi.rcMonitor))return L"";
-        dynamicWindow=w;dynamicId=pid;return found(dynamicId,L"全屏游戏");
+           !coversMonitor(r,mi.rcMonitor))return Game::None;
+        dynamicWindow=w;dynamicId=pid;return found(dynamicId,Game::Fullscreen);
     }
 };
 

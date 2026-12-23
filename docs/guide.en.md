@@ -4,24 +4,32 @@
 
 Extract the ZIP into a writable folder. Start `CodexGameMode.exe` once. It runs in the notification area, sometimes under the overflow arrow. The Windows x64 executable is unsigned. If you prefer, [build it locally](../README.md#build-and-test).
 
+## Language
+
+The tray menu, tooltips, status window and warnings follow your Windows display language. Chinese display languages select Simplified Chinese. All other languages default to English.
+
+Right-click the controller and open **Language**. Choose **English**, **Simplified Chinese** (shown in its own language), or **Use Windows language**. The change takes effect immediately and keeps your current mode and CPU limits. The app saves the selection in `CodexGameMode.ini` next to the executable. If that folder is read-only, the choice lasts for the current session.
+
 ## Tray menu
 
 Double-click the controller for status. Right-click for the menu. Blue means standby, green means active and amber means paused or partially limited.
 
-| Tray label | Action |
+| Menu item | Action |
 | --- | --- |
-| 查看运行状态 | Show the current mode, game detection and scheduling status. |
-| 自动识别游戏 | Detect games automatically. This is the default. |
-| 始终为游戏让行 | Apply scheduling limits even without detection. This mode skips automatic minimization. |
-| 暂停并恢复原速 | Pause and restore scheduling. Select automatic mode to resume. |
-| 游戏在前台时最小化 Codex | Toggle minimizing Codex when the game stays in front. |
-| 限制高负载 PowerShell | Toggle the cap on busy PowerShell processes launched through Codex. |
-| 仅降低优先级（本次运行） | Use lower thread priority without CPU caps for this session. |
-| 登录 Windows 时启动 | Toggle a shortcut in your own Windows Startup folder. Off by default. |
-| 编辑设置… / 重新加载设置 | Open the config file / reload it and refresh Steam detection. |
-| 退出并恢复原速 | Restore scheduling and quit the tray app. |
+| Show status | Check game detection, scheduling and recovery. |
+| Detect games automatically | Switch to automatic detection, the default mode. |
+| Always prioritize games | Apply limits even without detection. This mode skips automatic minimization. |
+| Pause and restore | Restore scheduling immediately. Select automatic detection to resume. |
+| Minimize Codex while gaming | Minimize Codex when the game stays in front. |
+| Limit busy PowerShell jobs | Toggle the cap on busy PowerShell jobs launched through Codex. |
+| Priority only | Lower thread priority without CPU caps for this session. |
+| Start at sign-in | Toggle a shortcut in your own Windows Startup folder. Off by default. |
+| Language | Change the interface language without restarting. |
+| Edit settings… | Open the local JSON configuration in Notepad. |
+| Reload settings | Apply the JSON configuration and refresh Steam detection. |
+| Exit and restore | Restore scheduling and quit the tray app. |
 
-Use the pause command if you need full CPU access right away. To remove the app, disable login startup, exit through the menu and delete the extracted folder. For upgrades, exit first and keep your own `config.json`.
+To remove the app, disable **Start at sign-in**, choose **Exit and restore** and delete the extracted folder. For upgrades, exit first and keep your own `config.json` and `CodexGameMode.ini`.
 
 ## How is a game detected?
 
@@ -56,6 +64,8 @@ Each list accepts up to 64 filenames. Avoid paths, wildcards and escape sequence
 The app checks desktop and CLI installation paths, parent relationships and process creation times. It follows recognized shells and toolchains from Codex. Unknown branches stop the search. A Python or Node server launched through a recognized shell may qualify. Use `excludeTools` for long-running services. Detached tasks, WSL, custom installations and protected processes may fall outside detection.
 
 Default-priority threads can run at lower priority. Eligible development jobs also receive CPU limits through Windows Job Objects. Desktop UI and agent control processes are outside the hard cap. A busy PowerShell group counts toward both its own ceiling and the shared budget. Windows can refuse a nested job, in which case thread priority changes may still apply.
+
+**Timing-sensitive tests** can hit timeouts under a CPU cap. Use **Priority only** to keep lower thread priority, or choose **Pause and restore** to rerun at normal speed.
 
 ### Why does the budget change?
 
@@ -110,6 +120,8 @@ In `build/stagger.csv`, `focus` selects the test policy. Memory is in MiB. `peak
 | `--reload` / `--exit` | Reload settings / restore and quit. |
 
 `cap` is the current budget, `maxCap` the configured ceiling and `limited` the number of processes admitted to capped groups. These are policy values. Measure actual CPU use separately. `mem` and `pressure` report memory and CPU pressure levels from 0 to 2. `fallback` counts processes that could not join a capped group. `restoreErrors` indicates unconfirmed restoration.
+
+The status field `lang` reports the current interface language as `en` or `zh-CN`. English game identifiers such as `AzurPromilia` and `WutheringWaves` are single tokens. The Chinese interface retains its existing game labels. Command names and numeric fields are the same in both languages.
 
 In live status, `focus` is 0 when the stronger rotation is inactive, 1 for moderate pressure or 2 for tight pressure. `peers` counts the other busy groups in rotation. Divide `lead100` by 100 for the lead group's CPU ceiling in percent. `ioBusy` counts groups with recent I/O bursts.
 

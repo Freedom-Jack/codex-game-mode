@@ -10,28 +10,28 @@
 
 # Codex Game Mode
 
-A small Windows tray app for playing games while **OpenAI Codex** builds and tests code locally. When a game starts, it gives supported Codex tools a shared CPU budget. When you quit the game, it lifts the limits. Your model, reasoning settings and test commands stay the same.
+**Keep playing while OpenAI Codex builds and tests your code.** This lightweight Windows tray app gives local Codex tools a shared CPU budget when a game starts. Quit the game and normal scheduling resumes.
 
-**Native C++17 · Runs offline · No driver · No admin required**
+Native C++17 · Runs offline · No driver or admin rights required
 
-## Your turn to play
+## Quick start
 
-1. [Download the latest release](https://github.com/Freedom-Jack/codex-game-mode/releases/latest), extract the ZIP and run `CodexGameMode.exe`. The executable is unsigned. You can also [build from source](#build-and-test).
-2. Start a game. Look for the controller in the Windows notification area. Double-click it for status.
-3. Right-click to pause or change modes. The tray menu is in Chinese. [See the English menu map](docs/guide.en.md#tray-menu).
+1. [Download the portable ZIP](https://github.com/Freedom-Jack/codex-game-mode/releases/latest), extract it and run `CodexGameMode.exe`. The executable is unsigned. You can also [build from source](#build-and-test).
+2. Launch a game. The controller icon in the Windows notification area turns green when scheduling is active.
+3. Double-click the icon for status or right-click to change modes. Choose **Language** to switch between English and Simplified Chinese.
 
-| 🔵 Standby | 🟢 Active | 🟠 Paused or limited |
-| :--- | :--- | :--- |
-| Waiting for a supported game | Codex gives the game more CPU headroom | Double-click to check the reason |
+## How it works
 
-## What changes during a game?
+| When | What Codex Game Mode does |
+| --- | --- |
+| A game starts | Detects Steam games, Wuthering Waves, Azur Promilia and many fullscreen Unity or Unreal games. You can also add an executable name. |
+| Builds compete for CPU | Shares a default **15%** ceiling across eligible tools. Under pressure, the budget can drop to **8%** or **5%**. |
+| Memory runs low | Gives one busy group a larger share so it can finish sooner. Other groups keep making progress. |
+| You want full speed back | Choose **Pause and restore** at any time, or simply quit the game. |
 
-- **One budget across builds.** By default, eligible tools share up to **15%** CPU. Sustained load or low available memory can tighten that to **8%** or **5%**. Busy PowerShell jobs share a 5% ceiling within that budget.
-- **Heavy tasks take turns.** When RAM runs low, one busy group gets a larger share so it can finish and release memory sooner. Other groups keep running. Reopen the minimized Codex window to check progress.
-- **Steam and beyond.** Detects Steam game windows, Wuthering Waves, Azur Promilia and some fullscreen Unity and Unreal games. Add an executable name for a missed game.
-- **A narrow scope.** The app checks Codex installation paths and process ancestry. It leaves standalone terminals and game settings alone. No game injection, telemetry or chat access.
+The app checks process ancestry to target Codex tools. Your game settings, standalone terminals, model and reasoning settings stay untouched. No game injection, telemetry or chat access.
 
-The CPU cap covers eligible development processes. Codex UI and agent control processes can still use CPU. Slower tasks can hit timeouts. For timing-sensitive tests, choose **仅降低优先级** (priority only) or **暂停并恢复原速** (pause and restore).
+[Scheduling details and timeouts](docs/guide.en.md#which-processes-can-be-affected) · [Measure the trade-off](docs/guide.en.md#measure-the-trade-off)
 
 ## Build and test
 
@@ -42,8 +42,6 @@ Use PowerShell with the Visual Studio x64 C++ Build Tools and Windows SDK.
 .\build\CodexGameMode.exe
 ```
 
-Want to measure the trade-off? [Compare frame times, memory use and build duration](docs/guide.en.md#measure-the-trade-off) on your own machine.
-
-[How detection works](src/detect.h) · [Budget policy](src/pressure.h) · [Tests](tests/tests.cpp) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[Detection](src/detect.h) · [Scheduling](src/control.h) · [Tests](tests/tests.cpp) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
 
 Independent community project. No affiliation with or endorsement by OpenAI.

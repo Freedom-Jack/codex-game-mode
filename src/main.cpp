@@ -1,13 +1,12 @@
 #include "control.h"
 #include "watch.h"
 #include "tray.h"
+#include "ui.h"
 
 namespace {
 constexpr wchar_t CLASS_NAME[]=L"CodexGameMode.Tray.1";
-constexpr wchar_t TITLE[]=L"Codex 游戏模式";
 constexpr UINT TRAY_MSG=WM_APP+1, CONTROL=WM_APP+2;
 constexpr UINT_PTR TIMER=1, FOCUS=2;
-enum Cmd:UINT {Auto=101,Force,Off,Soft,Info,Reload,StartLogin,Exit,Edit,Minimize,Shell};
 UINT taskbarRestart=0;
 HWND window=nullptr;
 struct App {
@@ -23,7 +22,12 @@ struct App {
     bool soft=false,invalid=false,busy=false,failed=false,noMini=false,noShell=false;
     unsigned restoreErrors=0;
     Stats stats;
-    Str reason,previous;
+    Game reason=Game::None;
+    Language ui;
+    Str previous;
+    StatusView view()const{
+        return {ui,stats,reason,mode,controller.active(),failed,invalid,restoreErrors};
+    }
     int cap()const{return soft?0:cfg.cap;}
     bool autoMin()const{return cfg.minimize&&!noMini;}
     int shellCap()const{return noShell?0:std::min(cfg.shellCap,cap());}
@@ -40,18 +44,18 @@ struct App {
     void refresh(){
         const bool active=controller.active();
         const bool warn=failed||invalid||restoreErrors||stats.skipped||stats.limited||(active&&cap()&&!controller.effectiveCap());
-        const Str state=active?L"已让行 · "+reason:mode==Off?L"已暂停":failed?L"未能启动保护":L"自动待命";
-        const Str detail=active?(L"\n降优先级 "+std::to_wstring(stats.lowered)+L" 个  ·  限速 "+std::to_wstring(stats.capped)+L" 个"):L"";
-        tray.update(warn||mode==Off?2:active?1:0,Str(TITLE)+L" | "+state+detail+(warn?L"\n部分功能受限，双击查看":L""));
+        const auto presentation=view();
+        const Str state=presentation.state();
+        tray.update(warn||mode==Off?2:active?1:0,presentation.tip(state,warn));
         wchar_t status[768]{};
         StringCchPrintfW(status,ARRAYSIZE(status),
-            L"mode=%s active=%d game=%s lowered=%u limited=%u cap=%d denied=%u fallback=%u configError=%d guardError=%d restoreErrors=%u tray=%d threads=%u groups=%u jobError=%lu minimized=%d autoMin=%d psCount=%u psBudget100=%u psMax=%d maxCap=%d load=%d pressure=%d heavy=%u lead=%d fastMs=%u adaptive=%d stagger=%d mem=%d availMiB=%u win=%s tries=%u openFail=%u assignFail=%u fullFail=%u focus=%u peers=%u lead100=%u ioBusy=%u",
-            mode==Off?L"off":mode==Force?L"on":L"auto",int(active),reason.empty()?L"-":reason.c_str(),
+            L"mode=%s active=%d game=%s lowered=%u limited=%u cap=%d denied=%u fallback=%u configError=%d guardError=%d restoreErrors=%u tray=%d threads=%u groups=%u jobError=%lu minimized=%d autoMin=%d psCount=%u psBudget100=%u psMax=%d maxCap=%d load=%d pressure=%d heavy=%u lead=%d fastMs=%u adaptive=%d stagger=%d mem=%d availMiB=%u win=%s tries=%u openFail=%u assignFail=%u fullFail=%u focus=%u peers=%u lead100=%u ioBusy=%u lang=%s",
+            mode==Off?L"off":mode==Force?L"on":L"auto",int(active),reason==Game::None?L"-":ui.token(reason),
             stats.lowered,stats.capped,controller.effectiveCap(),stats.skipped,stats.limited,int(invalid),int(failed),restoreErrors,int(tray.shown),stats.threads,stats.groups,stats.error,
             int(controller.minimized()),int(autoMin()),stats.shells,stats.shellBudget,shellCap(),
             cap(),stats.load,stats.level,stats.heavy,stats.lead,active?watch.period():0u,int(cfg.adaptive),int(cfg.stagger),
             stats.memLevel,stats.avail,win(),controller.attempts(),stats.openFail,stats.assignFail,stats.full,
-            stats.focus,stats.peers,stats.lead100,stats.ioBusy);
+            stats.focus,stats.peers,stats.lead100,stats.ioBusy,ui.code());
         SetWindowTextW(window,status);
         Str key=state+L"/"+std::to_wstring(cap())+L"/"+win();
         auto now=GetTickCount64();
@@ -74,10 +78,10 @@ struct App {
             stats=controller.update({},false);
         }else if(good){
             nextFull=now+1800;
-            reason=mode==Off?L"":mode==Force?L"手动":detector.detect(t,cfg);
-            if(controller.active()&&(reason.empty()||!controller.healthy()))release();
+            reason=mode==Off?Game::None:mode==Force?Game::Manual:detector.detect(t,cfg);
+            if(controller.active()&&(reason==Game::None||!controller.healthy()))release();
             failed=false;
-            if(!reason.empty()){
+            if(reason!=Game::None){
                 if(controller.active()||controller.start(cap(),shellCap(),cfg.adaptive,cfg.stagger,cfg.memory,cfg.memoryStagger)){
                     watched=classify(t,cfg);
                     watch.reset(watched,&t);
@@ -92,45 +96,19 @@ struct App {
         if(mode!=Off||!tray.shown)SetTimer(window,TIMER,failed?15000:controller.active()?Watch::interval:!good||!tray.shown?4000:15000,nullptr);
     }
     void report(){
-        Str s=controller.active()?L"正在为 "+reason+L" 让行":mode==Off?L"已暂停，后台按正常速度运行。":L"自动待命，等待游戏启动。";
-        if(failed)s=L"恢复保护未就绪，已跳过限速。";
-        if(invalid)s+=L"\n设置文件无效，请修正后重新加载。";
-        s+=L"\n\n降低调度优先级　"+std::to_wstring(stats.lowered)+L" 个进程中的 "+std::to_wstring(stats.threads)+L" 个线程";
-        s+=L"\n受 CPU 上限约束　"+std::to_wstring(stats.capped)+L" 个开发进程";
-        s+=L"\n开发任务最高预算　"+(cap()?std::to_wstring(cap())+L"%":Str(L"关闭"));
-        if(controller.effectiveCap()){
-            s+=L"\n当前 CPU 预算　"+std::to_wstring(controller.effectiveCap())+L"%";
-            s+=cfg.adaptive?L"（自动）":L"（固定）";
-            s+=L"\n重负载组　"+std::to_wstring(stats.heavy);
-            s+=stats.lead>=0?L"（轮流优先）":L"";
-        }
-        if(stats.memLevel||stats.avail){
-            s+=L"\n可用内存　"+std::to_wstring(stats.avail)+L" MiB";
-            s+=stats.memLevel==2?L"（紧张）":stats.memLevel?L"（偏低）":L"";
-            if(stats.focus)s+=L"\n内存错峰　1 组优先，另 "+std::to_wstring(stats.peers)+L" 组保留运行额度";
-        }
-        wchar_t shellInfo[180]{};
-        StringCchPrintfW(shellInfo,ARRAYSIZE(shellInfo),
-            L"\n其中 PowerShell　%u 个，当前合计配额 %u.%02u%%\n自动最小化　%s",
-            stats.shells,stats.shellBudget/100,stats.shellBudget%100,
-            controller.minimized()?L"窗口已收起":eq(win(),L"reopened")?L"已手动展开":
-            eq(win(),L"already")?L"原先已收起":eq(win(),L"retry")?L"等待重试":
-            eq(win(),L"failed")?L"本轮未成功":autoMin()&&mode==Auto?L"启用":L"关闭");
-        s+=shellInfo;
-        if(controller.active()&&cap()&&!controller.effectiveCap())s+=L"\n系统不支持当前限制，已退回优先级模式。";
-        if(stats.limited)s+=L"\n无法加入限速组　"+std::to_wstring(stats.limited);
-        if(stats.limited)s+=L"（打开失败 "+std::to_wstring(stats.openFail)+L"，入组失败 "+
-            std::to_wstring(stats.assignFail)+L"，无空组 "+std::to_wstring(stats.full)+L"）";
-        if(stats.skipped)s+=L"\n无权限或已退出　"+std::to_wstring(stats.skipped);
-        if(restoreErrors)s+=L"\n未确认恢复　"+std::to_wstring(restoreErrors);
-        s+=L"\n\n内置游戏　鸣潮、蓝色星原\nSteam 游戏库及全屏 Unity / Unreal 识别　";
-        s+=cfg.dynamic?L"开启":L"关闭";
-        s+=L"\n不改变模型、推理强度和测试命令。";
-        MessageBoxW(window,s.c_str(),TITLE,MB_OK|MB_ICONINFORMATION);
+        ui.message(window,view().report(cfg,cap(),controller.effectiveCap(),win(),controller.minimized()),MB_ICONINFORMATION);
+    }
+    void language(UINT id){
+        ui.select(id,GetUserDefaultUILanguage());
+        refresh();
+        if(!ui.save(Language::path()))
+            ui.message(window,ui.text(L"Language changed for this session. Could not save CodexGameMode.ini.",
+                                     L"语言已切换。无法保存 CodexGameMode.ini，本次选择仅在当前运行期间有效。"),MB_ICONWARNING);
     }
     void execute(UINT id){
         if(busy)return;
         switch(id){
+        case LangSystem:case LangEnglish:case LangChinese:language(id);return;
         case Auto:case Force:case Off:mode=id;break;
         case Soft:release();soft=!soft;break;
         case Minimize:noMini=!noMini;break;
@@ -143,12 +121,16 @@ struct App {
         }
         case Info:report();return;
         case StartLogin:
-            if(startupState(true)<0)MessageBoxW(window,L"不能更改启动快捷方式。已有同名文件或目录不可写。",TITLE,MB_OK|MB_ICONWARNING);
+            if(startupState(true)<0)ui.message(window,
+                ui.text(L"Cannot update startup. Check the shortcut name and write permissions.",
+                        L"不能更改启动快捷方式。已有同名文件或目录不可写。"),MB_ICONWARNING);
             return;
         case Edit:{
             Str f=L"\""+folder()+L"\\config.json\"";
             wchar_t sys[MAX_PATH]{};GetSystemDirectoryW(sys,MAX_PATH);
-            ShellExecuteW(window,L"open",(Str(sys)+L"\\notepad.exe").c_str(),f.c_str(),nullptr,SW_SHOWNORMAL);
+            auto result=ShellExecuteW(window,L"open",(Str(sys)+L"\\notepad.exe").c_str(),f.c_str(),nullptr,SW_SHOWNORMAL);
+            if(reinterpret_cast<INT_PTR>(result)<=32)ui.message(window,
+                ui.text(L"Could not open config.json in Notepad.",L"无法用记事本打开 config.json。"),MB_ICONWARNING);
             return;
         }
         case Exit:DestroyWindow(window);return;
@@ -157,20 +139,8 @@ struct App {
         tick();
     }
     void menu(){
-        HMENU m=CreatePopupMenu();if(!m)return;
-        auto add=[&](UINT cmd,const wchar_t* label,UINT flags=0){AppendMenuW(m,MF_STRING|flags,cmd,label);};
-        auto split=[&](){AppendMenuW(m,MF_SEPARATOR,0,nullptr);};
-        add(Info,L"查看运行状态");SetMenuDefaultItem(m,Info,FALSE);
-        split();add(Auto,L"自动识别游戏");add(Force,L"始终为游戏让行");add(Off,L"暂停并恢复原速");
-        CheckMenuRadioItem(m,Auto,Off,mode,MF_BYCOMMAND);
-        split();
-        add(Minimize,L"游戏在前台时最小化 Codex",(autoMin()?MF_CHECKED:0)|(!cfg.minimize||mode!=Auto?MF_GRAYED:0));
-        add(Shell,L"限制高负载 PowerShell",(shellCap()?MF_CHECKED:0)|(!cfg.shellCap||!cap()?MF_GRAYED:0));
-        add(Soft,L"仅降低优先级（本次运行）",(soft||!cfg.cap?MF_CHECKED:0)|(!cfg.cap?MF_GRAYED:0));
-        int login=startupState();
-        add(StartLogin,L"登录 Windows 时启动",login>0?MF_CHECKED:login<0?MF_GRAYED:0);
-        add(Edit,L"编辑设置…");add(Reload,L"重新加载设置");
-        split();add(Exit,L"退出并恢复原速");
+        HMENU m=ui.menu(mode,cfg,autoMin(),shellCap()!=0,soft,startupState());
+        if(!m)return;
         POINT pt{};GetCursorPos(&pt);SetForegroundWindow(window);
         UINT id=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,window,nullptr);
         DestroyMenu(m);PostMessageW(window,WM_NULL,0,0);execute(id);
@@ -189,6 +159,13 @@ LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM w,LPARAM l){
         return 0;
     case CONTROL:
         if(w==Auto||w==Off||w==Force||w==Exit||w==Reload)app.execute(UINT(w));
+        return 0;
+    case WM_SETTINGCHANGE:
+        if(app.ui.choice==LangSystem){
+            const bool old=app.ui.chinese;
+            app.ui.select(LangSystem,GetUserDefaultUILanguage());
+            if(old!=app.ui.chinese)app.refresh();
+        }
         return 0;
     case WM_TIMER:
         if(w==FOCUS)KillTimer(h,FOCUS);
@@ -212,7 +189,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int){
     if(cmd==L"--probe"){
         Table t;Config c;Detector d;
         if(!loadSettings(c)||!snapshot(t))return 2;
-        output(L"game="+d.detect(t,c)+L" targets="+std::to_wstring(classify(t,c).size()));
+        Language ui;ui.load();
+        output(Str(L"game=")+ui.token(d.detect(t,c))+L" targets="+std::to_wstring(classify(t,c).size()));
         return 0;
     }
     HWND old=FindWindowW(CLASS_NAME,nullptr);
@@ -237,6 +215,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int){
     if(!window)return 3;
     taskbarRestart=RegisterWindowMessageW(L"TaskbarCreated");
     app.tray.init(window,TRAY_MSG);
+    app.ui.load();
     app.invalid=!loadSettings(app.cfg);
     app.mode=app.invalid?Off:requested?requested:Auto;
     auto hook=SetWinEventHook(EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND,nullptr,onFocus,0,0,
