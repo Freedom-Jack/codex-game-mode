@@ -1,31 +1,49 @@
-![Codex Game Mode — Windows x64](docs/cover.svg)
+![Codex Game Mode for Windows x64. Give the game priority. Keep the build running.](docs/cover.svg)
 
-**游戏优先，Codex 继续工作。** 一个原生 Windows 托盘工具。游戏在前台时自动收起 Codex 窗口，给本地开发任务限速。退出游戏后恢复，模型和推理设置保持原样。
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="https://github.com/Freedom-Jack/codex-game-mode/releases/latest"><strong>Download for Windows x64 ↓</strong></a>
+  &nbsp; · &nbsp; <a href="docs/guide.en.md">User guide</a>
+  &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+</p>
 
-[下载便携版](https://github.com/Freedom-Jack/codex-game-mode/releases/latest) · [设置与恢复](docs/guide.md) · [测试](tests/tests.cpp)
+# Codex Game Mode
 
-### 开始使用
+A small Windows tray app for playing games while **OpenAI Codex** builds and tests code locally. When a game starts, it gives supported Codex tools a shared CPU budget. When you quit the game, it lifts the limits. Your model, reasoning settings and test commands stay the same.
 
-解压后运行 `CodexGameMode.exe`。双击托盘手柄看状态，右键可切换模式或开启登录自启。
+**Native C++17 · Runs offline · No driver · No admin required**
 
-| 🔵 待命 | 🟢 让行 | 🟠 暂停或受限 |
-| --- | --- | --- |
-| 识别 Steam 游戏窗口、鸣潮、蓝色星原和部分全屏游戏 | 调低普通工作线程优先级，按负载把开发任务的共享 CPU 预算从 15% 收紧到 8% 或 5% | 双击查看原因，随时恢复原速 |
+## Your turn to play
 
-- **窗口只收一次。** 窗口未就绪时会有限重试。手动展开后，可以继续看进度。原先就最小化的窗口保持原样。
-- **重任务轮流优先。** 多组开发任务同时忙碌时，约每 2 至 3 秒轮换一次。其他组保留运行额度，不冻结进程。游戏中约每 300 毫秒查找刚启动的工具，待命时不做这项检查。
-- **内存紧张时自动减速。** 根据持续可用内存收紧 CPU 预算，保留任务和测试内容。
-- **高负载 PowerShell 共享至多 5%。** 这部分计入当前总预算，仅限成功纳管的 Codex 开发进程。遇到计时敏感的测试，可选“仅降低优先级”。
+1. [Download the latest release](https://github.com/Freedom-Jack/codex-game-mode/releases/latest), extract the ZIP and run `CodexGameMode.exe`. The executable is unsigned. You can also [build from source](#build-and-test).
+2. Start a game. Look for the controller in the Windows notification area. Double-click it for status.
+3. Right-click to pause or change modes. The tray menu is in Chinese. [See the English menu map](docs/guide.en.md#tray-menu).
 
-本地读取 Steam 安装清单，无需联网或管理员权限。
+| 🔵 Standby | 🟢 Active | 🟠 Paused or limited |
+| :--- | :--- | :--- |
+| Waiting for a supported game | Codex gives the game more CPU headroom | Double-click to check the reason |
 
-### 从源码构建
+## What changes during a game?
 
-安装 Visual Studio C++ x64 Build Tools 和 Windows SDK，在 PowerShell 中运行以下命令。
+- **One budget across builds.** By default, eligible tools share up to **15%** CPU. Sustained load or low available memory can tighten that to **8%** or **5%**. Busy PowerShell jobs share a 5% ceiling within that budget.
+- **Several jobs can keep moving.** Busy groups take turns getting a larger share. Reopen the minimized Codex window whenever you want to check progress.
+- **Steam and beyond.** Detects Steam game windows, Wuthering Waves, Azur Promilia and some fullscreen Unity and Unreal games. Add an executable name for a missed game.
+- **A narrow scope.** The app checks Codex installation paths and process ancestry. It leaves standalone terminals and game settings alone. No game injection, telemetry or chat access.
+
+The CPU cap covers eligible development processes. Codex UI and agent control processes can still use CPU. Slower tasks can hit timeouts. For timing-sensitive tests, choose **仅降低优先级** (priority only) or **暂停并恢复原速** (pause and restore).
+
+## Build and test
+
+Use PowerShell with the Visual Studio x64 C++ Build Tools and Windows SDK.
 
 ```powershell
 .\build.ps1 -Test
 .\build\CodexGameMode.exe
 ```
 
-实际开销可用 `.\tests\measure.ps1` 在自己的电脑上测量。
+Want to measure the trade-off? [Compare frame times and build duration](docs/guide.en.md#measure-the-trade-off) on your own machine.
+
+[How detection works](src/detect.h) · [Budget policy](src/pressure.h) · [Tests](tests/tests.cpp) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+
+Independent community project. No affiliation with or endorsement by OpenAI.

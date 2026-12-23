@@ -3,3 +3,16 @@
 *.obj
 *.pdb
 *.ilk
+
+# Local captures, packages and personal overrides
+/work/
+/outputs/
+*.etl
+*.dmp
+*.log
+*.csv
+*.zip
+*.lnk
+*.local.json
+.env
+.env.*

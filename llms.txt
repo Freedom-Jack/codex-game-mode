@@ -1,0 +1,22 @@
+# Codex Game Mode
+
+> Independent MIT-licensed Windows x64 tray app written in C++17. While a game runs, it lowers scheduling priority for recognized OpenAI Codex threads and assigns a shared CPU budget to eligible local build and test jobs. It restores scheduling on game exit.
+
+The tray UI is in Simplified Chinese. Supported detection includes Steam game windows, Wuthering Waves, Azur Promilia, selected fullscreen Unity and Unreal windows, and custom executable names. CPU limits do not cover the entire Codex app. The utility does not change model or reasoning settings. Timeouts are possible.
+
+## Documentation
+
+- [Quick start](https://github.com/Freedom-Jack/codex-game-mode/blob/main/README.md): Installation, scope and build commands.
+- [English user guide](https://github.com/Freedom-Jack/codex-game-mode/blob/main/docs/guide.en.md): Tray translations, configuration, restoration and measurement.
+- [简体中文](https://github.com/Freedom-Jack/codex-game-mode/blob/main/README.zh-CN.md): 中文快速开始。
+- [中文详细说明](https://github.com/Freedom-Jack/codex-game-mode/blob/main/docs/guide.md): 识别、调度、恢复和诊断。
+- [Releases](https://github.com/Freedom-Jack/codex-game-mode/releases/latest): Portable executable and checksum.
+
+## Implementation
+
+- [Defaults](https://github.com/Freedom-Jack/codex-game-mode/blob/main/config.json): Configuration keys and neutral defaults.
+- [Detection](https://github.com/Freedom-Jack/codex-game-mode/blob/main/src/detect.h): Process ancestry and game matching.
+- [Budget policy](https://github.com/Freedom-Jack/codex-game-mode/blob/main/src/pressure.h): CPU and memory thresholds.
+- [Scheduling](https://github.com/Freedom-Jack/codex-game-mode/blob/main/src/control.h): CPU job groups and restoration.
+- [Tests](https://github.com/Freedom-Jack/codex-game-mode/blob/main/tests/tests.cpp): Native test cases.
+- [MIT license](https://github.com/Freedom-Jack/codex-game-mode/blob/main/LICENSE): Distribution terms.
