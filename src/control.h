@@ -1,6 +1,6 @@
 #pragma once
 #include "window.h"
-
+#include "pressure.h"
 
 #include <unordered_map>
 #include <winternl.h>
@@ -55,7 +55,6 @@ bool batchThreads(const Members& members,std::vector<ThreadRow>& out){
 // Don't lower the process class: children can inherit that change and outlive
 // this program. A normal thread at -2 and a below-normal process at 0 have the
 // same base priority (6). Only record exact thread identities that we changed.
-constexpr int GROUPS=12;
 struct Mark {DWORD pid,tid;Stamp start;};
 struct Recovery {HANDLE jobs[GROUPS];Mark rows[4096];OwnedWindow desktop;};
 inline bool setRate(HANDLE job,int rate){
@@ -165,7 +164,7 @@ struct Guard {
 };
 
 
-struct Stats {unsigned lowered=0,capped=0,skipped=0,limited=0,threads=0,groups=0;DWORD error=0;unsigned shells=0,shellBudget=0;};
+struct Stats {unsigned lowered=0,capped=0,skipped=0,limited=0,threads=0,groups=0;DWORD error=0;unsigned shells=0,shellBudget=0,heavy=0;int lead=-1,load=-1,level=0;};
 
 // Amounts are in hundredths of a percent of machine capacity. A busy shell
 // gets a slice of the existing cap, never an additional budget on top of it.
@@ -189,7 +188,10 @@ class Control {
     Handle jobs[GROUPS];
     Guard guard;
     bool enabled=false,capReady=false;
-    int rate=0,shellRate=0,allocated[GROUPS]{};
+    int rate=0,current=0,shellRate=0,allocated[GROUPS]{};
+    Pressure pressure;
+    Rotation rotation;
+    bool adaptive=true,stagger=true;
     bool shellGroup[GROUPS]{};
     DWORD jobError=0;
     bool occupied[GROUPS]{};
@@ -222,8 +224,9 @@ class Control {
         bool denied=false,missed=false;
         unsigned active=0;
         Stamp previous=0;
-        unsigned hot=2;
+        ULONGLONG hotUntil=0,heavyUntil=0;
         bool deferred=false;
+        ULONGLONG retryAt=0;
         Stamp sample=0;
     };
     std::unordered_map<DWORD,Item> items;
@@ -231,6 +234,7 @@ class Control {
     std::unordered_map<DWORD,Recorded> tracked;
     size_t cursor=0;
     void admit(Item& item){
+        item.retryAt=GetTickCount64()+1800;
         const bool shell=item.id.powerShell&&item.id.role==Role::Shell;
         if(!capReady||(shell?!shellRate:item.id.role!=Role::Tool))return;
         // Both rights are required by AssignProcessToJobObject. No termination
@@ -239,10 +243,21 @@ class Control {
         Handle p(OpenProcess(PROCESS_SET_QUOTA|PROCESS_TERMINATE|PROCESS_QUERY_LIMITED_INFORMATION,
                               FALSE,item.id.pid));
         if(!p||born(p.h)!=item.id.start){item.missed=true;jobError=GetLastError();return;}
-        for(int i=0;i<GROUPS;++i){
-            if(!jobs[i]||(occupied[i]&&shellGroup[i]!=shell))continue;
+        // Prefer a previous membership on resume: a Windows job cannot be
+        // detached from a live process. Avoid stacking new limits on it.
+        for(int i=0;i<GROUPS;++i)if(jobs[i]&&occupied[i]&&shellGroup[i]==shell){
             BOOL member=FALSE;
-            if((IsProcessInJob(p.h,jobs[i].h,&member)&&member)||AssignProcessToJobObject(jobs[i].h,p.h)){
+            if(IsProcessInJob(p.h,jobs[i].h,&member)&&member){
+                item.group=i;item.missed=false;return;
+            }
+        }
+        // Keep two slots for incompatible hierarchies. Prefer separate jobs
+        // for independent workers while space permits. Share if necessary.
+        for(int pass=0;pass<3;++pass)for(int i=0;i<GROUPS;++i){
+            if(!jobs[i]||(occupied[i]&&shellGroup[i]!=shell))continue;
+            int order=occupied[i]?1:(stagger&&i<GROUPS-2?0:2);
+            if(pass!=order)continue;
+            if(AssignProcessToJobObject(jobs[i].h,p.h)){
                 item.group=i;occupied[i]=true;shellGroup[i]=shell;item.missed=false;return;
             }
             jobError=GetLastError();
@@ -251,32 +266,49 @@ class Control {
     }
     void allocate(Stats& s){
         if(!capReady)return;
-        bool busy[GROUPS]{},hot[GROUPS]{};
+        const ULONGLONG now=GetTickCount64();
+        bool busy[GROUPS]{},hot[GROUPS]{},heavy[GROUPS]{};
         for(auto& it:items){
             auto& x=it.second;if(x.group<0)continue;
-            busy[x.group]=true;
+            const int slot=x.group;
+            busy[slot]=true;
             FILETIME start{},end{},k{},u{};
             if(GetProcessTimes(x.proc.h,&start,&end,&k,&u)){
-                Stamp now=ftime(k)+ftime(u);
-                if(x.previous&&now>x.previous+(x.id.powerShell?500000:120000))x.hot=2;
-                else if(x.hot)--x.hot;
-                x.previous=now?now:1;
+                Stamp cpu=ftime(k)+ftime(u);
+                Stamp delta=cpu>=x.previous?cpu-x.previous:0;
+                if(!x.hotUntil)x.hotUntil=now+1800;
+                if(x.previous&&delta>=(x.id.powerShell?150000u:80000u)){
+                    x.hotUntil=now+2400;
+                    if(delta>=300000||x.heavyUntil>now)x.heavyUntil=now+2400;
+                }
+                x.previous=cpu?cpu:1;
             }
-            if(x.hot)hot[x.group]=true;
+            if(now<x.hotUntil)hot[slot]=true;
+            if(now<x.heavyUntil)heavy[slot]=true;
         }
         int activeTools=0,waiting=0,shells=0;
         for(int i=0;i<GROUPS;++i)if(busy[i]){
             if(shellGroup[i]){if(hot[i])++shells;}
             else if(hot[i])++activeTools;
             else ++waiting;
+            if(hot[i]&&heavy[i])++s.heavy;
         }
-        auto plan=shares(rate*100,shellRate*100,activeTools,waiting,shells);
-        // Shrink quotas before expanding others. Idle PowerShell hosts resume
-        // at normal CPU allowance so sporadic control messages are not stalled.
+        if(adaptive)pressure.sample(now);
+        s.level=pressure.level;s.load=pressure.load;
+        current=adaptive?pressure.budget(rate,int(s.heavy)):rate;
+        auto plan=shares(current*100,shellRate*100,activeTools,waiting,shells);
+        int amount[GROUPS]{};
+        for(int i=0;i<GROUPS;++i){
+            amount[i]=!busy[i]?0:shellGroup[i]?(hot[i]?plan.shells:0):
+                      hot[i]?plan.tools:plan.standby;
+            heavy[i]=hot[i]&&heavy[i];
+        }
+        if(stagger)rotation.distribute(amount,heavy,shellGroup,shellRate*100,now);
+        s.lead=rotation.lead;
+        // Shrink before expanding, including on leader handoff.
         for(int pass=0;pass<2;++pass)for(int i=0;i<GROUPS;++i){
             if(!jobs[i])continue;
-            int share=!busy[i]?0:shellGroup[i]?(hot[i]?plan.shells:0):
-                      hot[i]?plan.tools:plan.standby;
+            int share=amount[i];
             if((share<allocated[i])!=(pass==0))continue;
             if(allocated[i]==share)continue;
             if(!setRate(jobs[i].h,share)){
@@ -288,7 +320,7 @@ class Control {
             allocated[i]=share;
         }
         s.groups=activeTools+waiting+shells;
-        s.shellBudget=shells*plan.shells;
+        for(int i=0;i<GROUPS;i++)if(shellGroup[i])s.shellBudget+=unsigned(amount[i]);
     }
     void schedule(Stats& stats){
         if(items.empty()&&tracked.empty())return;
@@ -341,7 +373,7 @@ class Control {
     }
 public:
     bool active()const{return enabled;}
-    int effectiveCap()const{return capReady?rate:0;}
+    int effectiveCap()const{return capReady?current:0;}
     bool healthy()const{return enabled&&guard.alive();}
     bool minimized()const{
         return enabled&&guard.state&&guard.state->desktop.handle&&
@@ -352,14 +384,16 @@ public:
         if(allow)display.tick(guard.state->desktop,targets,game);
         else if(guard.state->desktop.handle)restoreDesktop(guard.state->desktop);
     }
-    bool start(int cap,int shellCap=5){
+    bool start(int cap,int shellCap=5,bool dynamic=true,bool rotate=true){
         if(enabled)return healthy();
-        rate=cap;shellRate=std::min(cap,shellCap);jobError=0;display=DesktopPolicy{};
+        pressure=Pressure{};rotation=Rotation{};adaptive=dynamic;stagger=rotate;
+        rate=current=cap;shellRate=std::min(cap,shellCap);jobError=0;display=DesktopPolicy{};
         if(cap){
             for(auto& h:jobs)if(!h)h=freshJob();
         }
         if(!guard.begin(jobs)){guard.end();return false;}
         enabled=true;
+        if(cap&&adaptive)pressure.sample(GetTickCount64());
         capReady=cap&&jobs[0]&&setRate(jobs[0].h,cap*100);
         if(cap&&jobs[0]){
             if(!capReady)jobError=GetLastError();
@@ -367,14 +401,14 @@ public:
         }
         return true;
     }
-    Stats update(const std::vector<Target>& targets){
+    Stats update(const std::vector<Target>& targets,bool full=true){
         Stats s{};
         if(!healthy())return s;
         for(auto it=items.begin();it!=items.end();){
             if(WaitForSingleObject(it->second.proc.h,0)==WAIT_OBJECT_0)it=items.erase(it);
             else ++it;
         }
-        if(capReady)recycle();
+        if(capReady&&full)recycle();
         for(const auto& t:targets){
             if(!t.start||t.pid==GetCurrentProcessId()||t.role==Role::None||items.count(t.pid))continue;
             Handle p(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,t.pid));
@@ -392,7 +426,7 @@ public:
         FILETIME wall{};GetSystemTimeAsFileTime(&wall);
         for(auto& kv:items){
             auto& x=kv.second;
-            if(x.missed){admit(x);continue;}
+            if(x.missed){if(GetTickCount64()>=x.retryAt)admit(x);continue;}
             if(!x.deferred)continue;
             FILETIME created{},end{},k{},u{};
             if(!GetProcessTimes(x.proc.h,&created,&end,&k,&u))continue;
@@ -400,10 +434,11 @@ public:
             Stamp elapsed=ftime(wall)-(x.sample?x.sample:x.id.start);
             if(cpu>=x.previous&&sustained(cpu-x.previous,elapsed,x.id.powerShell)){
                 x.deferred=false;admit(x);
+                x.hotUntil=x.heavyUntil=GetTickCount64()+2400;
             }
             x.previous=cpu;x.sample=ftime(wall);
         }
-        allocate(s);schedule(s);
+        allocate(s);if(full)schedule(s);
         for(auto& kv:items){
             auto& x=kv.second;
             if(x.active)++s.lowered;

@@ -1,4 +1,5 @@
 #include "../src/control.h"
+#include "../src/watch.h"
 static unsigned tests=0;
 #define CHECK(x) do{ ++tests; if(!(x)){std::printf("FAIL line %d, error %lu: %s\n",__LINE__,GetLastError(),#x);std::fflush(stdout);return 1;} }while(0)
 Handle spawn(const Str& path,const Str& flags,bool inherit=false,Handle* thread=nullptr){
@@ -72,6 +73,99 @@ int gamePolicy(){
             bound&=plan.tools*a+plan.standby*b+plan.shells*p<=r&&plan.shells*p<=limit;
         }
     CHECK(bound);
+    return 0;
+}
+int policyV12(){
+    Config cfg;
+    CHECK(cfg.adaptive&&cfg.stagger);
+    CHECK(SettingsReader(LR"({"dynamicDetection":true,"logEnabled":true,"extraGames":[],"excludeTools":[],"cpuCapPercent":8,"adaptiveBudget":false,"staggerHeavyTasks":false})").parse(cfg));
+    CHECK(!cfg.adaptive&&!cfg.stagger&&cfg.cap==8);
+    CHECK(!SettingsReader(LR"({"dynamicDetection":true,"logEnabled":true,"extraGames":[],"excludeTools":[],"cpuCapPercent":8,"adaptiveBudget":"yes"})").parse(cfg));
+    Pressure p;
+    CHECK(p.budget(15,1)==15&&p.budget(15,2)==8);
+    p.observe(99,300);p.observe(78,600);CHECK(p.level==0);
+    p.observe(81,900);p.observe(83,1200);
+    CHECK(p.level==1&&p.budget(15,0)==8&&p.budget(6,3)==6);
+    p.observe(96,1500);p.observe(94,1800);
+    CHECK(p.level==2&&p.budget(15,0)==5&&p.budget(0,0)==0);
+    p.observe(63,2100);p.observe(64,5400);CHECK(p.level==2);
+    p.observe(89,5700);p.observe(67,6000);CHECK(p.level==2);
+    p.observe(61,9600);CHECK(p.level==1);
+    p.observe(66,9900);p.observe(61,13500);CHECK(p.level==0);
+    Rotation r;
+    bool all[GROUPS]={true,true,true},shell[GROUPS]{};
+    for(int j=0;j<6;j++){
+        int a[GROUPS]={266,266,266};
+        r.distribute(a,all,shell,500,1000+2100*j);
+        CHECK(r.lead==j%3&&a[r.lead]==532);
+        CHECK(a[0]+a[1]+a[2]==798&&a[(r.lead+1)%3]==133);
+    }
+    int one[GROUPS]={500};bool solo[GROUPS]={true};
+    r.distribute(one,solo,shell,500,16000);
+    CHECK(r.lead==-1&&one[0]==500);
+    bool sound=true;
+    for(int c:{500,800,1500})for(int ps:{200,500})for(int n=2;n<=GROUPS;++n)
+        for(int m=0;m<=n;++m)for(int wait=0;wait<=GROUPS-n;++wait){
+            auto fair=shares(c,ps,n-m,wait,m);
+            Rotation rot;
+            for(int j=0;j<n;j++){
+                bool hot[GROUPS]{},sh[GROUPS]{};int a[GROUPS]{};
+                int old=0;
+                for(int i=0;i<n+wait;i++){
+                    hot[i]=i<n;sh[i]=i<m;
+                    a[i]=sh[i]?fair.shells:hot[i]?fair.tools:fair.standby;
+                    old+=a[i];
+                }
+                rot.distribute(a,hot,sh,ps,1000+2100*j);
+                int sum=0,shells=0;
+                for(int i=0;i<n+wait;i++){
+                    sum+=a[i];if(sh[i])shells+=a[i];
+                    sound&=a[i]>0;
+                }
+                sound&=sum==old&&sum<=c&&shells<=ps&&rot.lead==j;
+            }
+        }
+    CHECK(sound);
+    return 0;
+}
+int watchTest(const Str& exe){
+    Watch w;Config cfg;
+    Worker a(exe);CHECK(a.proc);
+    Target parent{GetCurrentProcessId(),born(GetCurrentProcess()),Role::Agent};
+    w.reset({parent});
+    bool found=false;
+    for(int n=0;n<3&&!found;++n)found=w.changed(cfg);
+    CHECK(found);
+    std::printf("candidate scan %u ms\n",w.period());
+    w.reset({parent,a.target()});
+    for(int n=0;n<3;n++)CHECK(!w.changed(cfg));
+    w.reset({parent});
+    cfg.excluded.push_back(L"pytest.exe");
+    for(int n=0;n<3;n++)CHECK(!w.changed(cfg));
+    parent.role=Role::Desktop;w.reset({parent});
+    for(int n=0;n<3;n++)CHECK(!w.changed(Config{}));
+    CHECK(GetThreadPriority(a.thread.h)==THREAD_PRIORITY_NORMAL);
+    return 0;
+}
+int bursts(const Str& exe){
+    Worker a(exe),b(exe),outside(exe);
+    CHECK(a.proc&&b.proc&&outside.proc);
+    Control c;CHECK(c.start(15,5,true,true));
+    Stats s=c.update({a.target(),b.target()});
+    CHECK(s.groups==2&&s.capped==2&&s.lead<0);
+    SetEvent(a.burn.h);SetEvent(b.burn.h);
+    for(int i=0;i<6&&s.heavy<2;i++){Sleep(290);s=c.update({},false);}
+    CHECK(s.heavy==2&&s.lead>=0&&c.effectiveCap()<=8);
+    BOOL assigned=FALSE;
+    CHECK(GetThreadPriority(outside.thread.h)==THREAD_PRIORITY_NORMAL);
+    CHECK(IsProcessInJob(outside.proc.h,nullptr,&assigned));
+    CHECK(c.stop()==0);
+    CHECK(GetThreadPriority(a.thread.h)==THREAD_PRIORITY_NORMAL&&GetThreadPriority(b.thread.h)==THREAD_PRIORITY_NORMAL);
+    CHECK(c.start(15,5,false,false));
+    s=c.update({b.target(),a.target()});
+    CHECK(s.capped==2&&s.groups==2&&s.lead<0&&c.effectiveCap()==15);
+    CHECK(c.stop()==0);
+    SetEvent(a.stop.h);SetEvent(b.stop.h);
     return 0;
 }
 int policy(){
@@ -234,11 +328,11 @@ int wmain(int argc,wchar_t** argv){
         }
         return 2;
     }
-    if(policy()||gamePolicy())return 1;
+    if(policy()||gamePolicy()||policyV12())return 1;
     Str dir=folder()+L"\\fixture-"+std::to_wstring(GetCurrentProcessId());
     CHECK(CreateDirectoryW(dir.c_str(),nullptr));
     Str exe=dir+L"\\pytest.exe";CHECK(CopyFileW(selfPath().c_str(),exe.c_str(),TRUE));
-    int rc=processes(exe)||capTest(exe)||crashTest(exe)||reusedSlots(exe)||shellPolicy(exe);
+    int rc=processes(exe)||capTest(exe)||crashTest(exe)||reusedSlots(exe)||shellPolicy(exe)||watchTest(exe)||bursts(exe);
     DeleteFileW(exe.c_str());RemoveDirectoryW(dir.c_str());
     if(!rc)std::printf("PASS: %u checks\n",tests);
     return rc;

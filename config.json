@@ -3,6 +3,8 @@
   "cpuCapPercent": 15,
   "powerShellCapPercent": 5,
   "minimizeCodex": true,
+  "adaptiveBudget": true,
+  "staggerHeavyTasks": true,
   "extraGames": [],
   "excludeTools": [],
   "logEnabled": true

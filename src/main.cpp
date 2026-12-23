@@ -1,4 +1,5 @@
 #include "control.h"
+#include "watch.h"
 #include "tray.h"
 
 namespace {
@@ -14,6 +15,8 @@ struct App {
     Detector detector;
     Tray tray;
     Control controller;
+    Watch watch;
+    ULONGLONG nextFull=0;
     UINT mode=Auto;
     bool soft=false,invalid=false,busy=false,failed=false,noMini=false,noShell=false;
     unsigned restoreErrors=0;
@@ -27,7 +30,7 @@ struct App {
             restoreErrors=controller.stop();
             logLine(cfg,L"restore errors="+std::to_wstring(restoreErrors));
         }
-        stats={};
+        stats={};nextFull=0;watch=Watch{};
     }
     void refresh(){
         const bool active=controller.active();
@@ -37,28 +40,35 @@ struct App {
         tray.update(warn||mode==Off?2:active?1:0,Str(TITLE)+L" | "+state+detail+(warn?L"\n部分功能受限，双击查看":L""));
         wchar_t status[512]{};
         StringCchPrintfW(status,ARRAYSIZE(status),
-            L"mode=%s active=%d game=%s lowered=%u limited=%u cap=%d denied=%u fallback=%u configError=%d guardError=%d restoreErrors=%u tray=%d threads=%u groups=%u jobError=%lu minimized=%d autoMin=%d psCount=%u psBudget100=%u psMax=%d",
+            L"mode=%s active=%d game=%s lowered=%u limited=%u cap=%d denied=%u fallback=%u configError=%d guardError=%d restoreErrors=%u tray=%d threads=%u groups=%u jobError=%lu minimized=%d autoMin=%d psCount=%u psBudget100=%u psMax=%d maxCap=%d load=%d pressure=%d heavy=%u lead=%d fastMs=%u adaptive=%d stagger=%d",
             mode==Off?L"off":mode==Force?L"on":L"auto",int(active),reason.empty()?L"-":reason.c_str(),
             stats.lowered,stats.capped,controller.effectiveCap(),stats.skipped,stats.limited,int(invalid),int(failed),restoreErrors,int(tray.shown),stats.threads,stats.groups,stats.error,
-            int(controller.minimized()),int(autoMin()),stats.shells,stats.shellBudget,shellCap());
+            int(controller.minimized()),int(autoMin()),stats.shells,stats.shellBudget,shellCap(),
+            cap(),stats.load,stats.level,stats.heavy,stats.lead,active?watch.period():0u,int(cfg.adaptive),int(cfg.stagger));
         SetWindowTextW(window,status);
-        Str key=state+L"/"+std::to_wstring(controller.effectiveCap())+L"/"+(warn?L"warn":L"ok");
+        Str key=state+L"/"+std::to_wstring(cap())+L"/"+(warn?L"warn":L"ok");
         if(key!=previous){
             logLine(cfg,status);previous=key;
         }
     }
-    void tick(){
+    void tick(bool periodic=false){
         if(busy)return;
         busy=true;
+        const auto now=GetTickCount64();
         Table t;
-        bool good=mode==Off||snapshot(t);
-        if(good){
+        bool fast=periodic&&controller.healthy()&&now<nextFull&&!watch.changed(cfg);
+        bool good=fast||mode==Off||snapshot(t);
+        if(fast){
+            stats=controller.update({},false);
+        }else if(good){
+            nextFull=now+1800;
             reason=mode==Off?L"":mode==Force?L"手动":detector.detect(t,cfg);
             if(controller.active()&&(reason.empty()||!controller.healthy()))release();
             failed=false;
             if(!reason.empty()){
-                if(controller.active()||controller.start(cap(),shellCap())){
+                if(controller.active()||controller.start(cap(),shellCap(),cfg.adaptive,cfg.stagger)){
                     auto targets=classify(t,cfg);
+                    watch.reset(targets);
                     controller.updateWindow(targets,mode==Auto?detector.gameId:0,autoMin()&&mode==Auto);
                     stats=controller.update(targets);
                 }else failed=true;
@@ -67,7 +77,7 @@ struct App {
         refresh();
         busy=false;
         KillTimer(window,TIMER);
-        if(mode!=Off||!tray.shown)SetTimer(window,TIMER,failed?15000:controller.active()?1800:!good||!tray.shown?4000:15000,nullptr);
+        if(mode!=Off||!tray.shown)SetTimer(window,TIMER,failed?15000:controller.active()?Watch::interval:!good||!tray.shown?4000:15000,nullptr);
     }
     void report(){
         Str s=controller.active()?L"正在为 "+reason+L" 让行":mode==Off?L"已暂停，后台按正常速度运行。":L"自动待命，等待游戏启动。";
@@ -75,7 +85,13 @@ struct App {
         if(invalid)s+=L"\n设置文件无效，请修正后重新加载。";
         s+=L"\n\n降低调度优先级　"+std::to_wstring(stats.lowered)+L" 个进程中的 "+std::to_wstring(stats.threads)+L" 个线程";
         s+=L"\n受 CPU 上限约束　"+std::to_wstring(stats.capped)+L" 个开发进程";
-        s+=L"\n开发任务合计上限　"+(cap()?std::to_wstring(cap())+L"%":Str(L"关闭"));
+        s+=L"\n开发任务最高预算　"+(cap()?std::to_wstring(cap())+L"%":Str(L"关闭"));
+        if(controller.effectiveCap()){
+            s+=L"\n当前 CPU 预算　"+std::to_wstring(controller.effectiveCap())+L"%";
+            s+=cfg.adaptive?L"（自动）":L"（固定）";
+            s+=L"\n重负载组　"+std::to_wstring(stats.heavy);
+            s+=stats.lead>=0?L"（轮流优先）":L"";
+        }
         wchar_t shellInfo[180]{};
         StringCchPrintfW(shellInfo,ARRAYSIZE(shellInfo),
             L"\n其中 PowerShell　%u 个，当前合计配额 %u.%02u%%\n自动最小化　%s",
@@ -154,7 +170,7 @@ LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM w,LPARAM l){
         return 0;
     case WM_TIMER:
         if(w==FOCUS)KillTimer(h,FOCUS);
-        app.tick();return 0;
+        app.tick(w==TIMER);return 0;
     case WM_QUERYENDSESSION:return TRUE;
     case WM_ENDSESSION:if(w)app.release();return 0;
     case WM_DESTROY:app.release();app.tray.clear();PostQuitMessage(0);return 0;
