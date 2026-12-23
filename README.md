@@ -27,7 +27,7 @@ A small Windows tray app for playing games while **OpenAI Codex** builds and tes
 ## What changes during a game?
 
 - **One budget across builds.** By default, eligible tools share up to **15%** CPU. Sustained load or low available memory can tighten that to **8%** or **5%**. Busy PowerShell jobs share a 5% ceiling within that budget.
-- **Several jobs can keep moving.** Busy groups take turns getting a larger share. Reopen the minimized Codex window whenever you want to check progress.
+- **Heavy tasks take turns.** When RAM runs low, one busy group gets a larger share so it can finish and release memory sooner. Other groups keep running. Reopen the minimized Codex window to check progress.
 - **Steam and beyond.** Detects Steam game windows, Wuthering Waves, Azur Promilia and some fullscreen Unity and Unreal games. Add an executable name for a missed game.
 - **A narrow scope.** The app checks Codex installation paths and process ancestry. It leaves standalone terminals and game settings alone. No game injection, telemetry or chat access.
 
@@ -42,7 +42,7 @@ Use PowerShell with the Visual Studio x64 C++ Build Tools and Windows SDK.
 .\build\CodexGameMode.exe
 ```
 
-Want to measure the trade-off? [Compare frame times and build duration](docs/guide.en.md#measure-the-trade-off) on your own machine.
+Want to measure the trade-off? [Compare frame times, memory use and build duration](docs/guide.en.md#measure-the-trade-off) on your own machine.
 
 [How detection works](src/detect.h) · [Budget policy](src/pressure.h) · [Tests](tests/tests.cpp) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
 

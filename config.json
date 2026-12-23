@@ -5,6 +5,7 @@
   "minimizeCodex": true,
   "adaptiveBudget": true,
   "memoryAware": true,
+  "memoryStagger": true,
   "staggerHeavyTasks": true,
   "extraGames": [],
   "excludeTools": [],

@@ -1,4 +1,4 @@
-param([switch]$Test)
+param([switch]$Test,[switch]$Benchmark)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -21,4 +21,10 @@ if ($Test) {
     if ($LASTEXITCODE) { throw 'Test build failed' }
     & .\build\tests.exe
     if ($LASTEXITCODE) { throw 'Tests failed' }
+}
+if ($Benchmark) {
+    & cl.exe @opts 'tests\stagger_bench.cpp' '/Fo:build\stagger_bench.obj' '/Fe:build\stagger_bench.exe' @link '/SUBSYSTEM:CONSOLE' 'psapi.lib'
+    if ($LASTEXITCODE) { throw 'Benchmark build failed' }
+    & .\build\stagger_bench.exe | Tee-Object -FilePath .\build\stagger.csv
+    if ($LASTEXITCODE) { throw "Benchmark stopped with exit code $LASTEXITCODE" }
 }

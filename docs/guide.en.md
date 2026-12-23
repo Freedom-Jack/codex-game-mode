@@ -43,6 +43,7 @@ Edit the UTF-8 [default configuration](../config.json) next to the executable, t
 | `minimizeCodex` | `true` | Minimize one visible Codex window during automatic detection. |
 | `adaptiveBudget` | `true` | Tighten the budget under CPU pressure or when several groups are busy. |
 | `memoryAware` | `true` | Allow low available RAM to tighten the adaptive CPU budget. |
+| `memoryStagger` | `true` | Give one busy group a larger turn under memory pressure. Set false to keep the earlier rotation and RAM thresholds. |
 | `staggerHeavyTasks` | `true` | Rotate the larger CPU share among busy groups. |
 | `extraGames` | `[]` | Additional game executable names, e.g. `["MyGame.exe"]`. |
 | `excludeTools` | `[]` | Skip a tool and its non-root branch, e.g. `["node.exe"]`. |
@@ -65,6 +66,14 @@ Default-priority threads can run at lower priority. Eligible development jobs al
 | System CPU at least 94%, or available RAM at or below the smaller of 1/14 of physical RAM and 1,152 MiB | 5% |
 
 The tightest applicable ceiling wins. CPU and RAM thresholds require two samples. Memory recovery needs about five seconds at least 256 MiB above the current threshold. A larger share moves between busy groups about every 2.1 seconds, or 3 seconds under memory pressure. Groups represent Windows jobs and may span multiple tasks. The app does not identify chats, trim working sets, edit the page file or control GPU time.
+
+### How do memory-sensitive turns work?
+
+With `adaptiveBudget`, `memoryAware`, `staggerHeavyTasks` and `memoryStagger` enabled, at least two busy groups can enter a stronger rotation. As a group starts, sustained CPU use, a newly admitted compiler or a burst of logical reads or writes can qualify it. While RAM is low, the app checks aggregate byte counters for admitted jobs at most about once per second. It reads no file contents. Cached I/O can count toward the 8 MiB/s threshold.
+
+Peers usually keep one third of their fair share under moderate pressure or one eighth under high pressure, rounded up with a 0.12 percentage point floor when available. No group contributes more than that policy allows. A PowerShell ceiling can limit the transfer. With three equally busy build groups sharing 5%, the tight policy can assign 4.56%, 0.21% and 0.21%. These are ceilings. Task progress still depends on Windows and any parent job.
+
+Turns target at most 3.6 or 4.5 seconds and shorten for larger groups. A departing or idle leader can hand off early. The tray app never suspends processes or holds a command for later submission. Jobs that allocate everything immediately may keep their full memory footprint. Wall-clock deadlines still apply. Set `memoryStagger` to `false` and reload to disable this feature alone. Older configurations use the default.
 
 ### How does restoration work?
 
@@ -89,6 +98,10 @@ For a fair comparison, warm up the same route and repeat the same local build. K
 
 ## Command reference
 
+An optional comparison is available with `.\build.ps1 -Benchmark`. Run it separately from your game. The harness simulates low available memory in its own controller and uses three real sorting processes with the same 5% total budget. It alternates the previous and enhanced policies in A/B/B/A order twice and compares each worker's output checksum. The tray executable has no simulated pressure switch.
+
+In `build/stagger.csv`, `focus` selects the test policy. Memory is in MiB. `peakWS` sums working sets including shared pages. `peakPrivate` sums private committed bytes. `overlapMS` estimates time with at least two live workers each holding at least 4 MiB above their initial private commit. Sampling is about every 40 ms. The test measures this workload only. Low real headroom can stop it early.
+
 | Command | Effect |
 | --- | --- |
 | `--status` | Query the running instance. |
@@ -97,5 +110,7 @@ For a fair comparison, warm up the same route and repeat the same local build. K
 | `--reload` / `--exit` | Reload settings / restore and quit. |
 
 `cap` is the current budget, `maxCap` the configured ceiling and `limited` the number of processes admitted to capped groups. These are policy values. Measure actual CPU use separately. `mem` and `pressure` report memory and CPU pressure levels from 0 to 2. `fallback` counts processes that could not join a capped group. `restoreErrors` indicates unconfirmed restoration.
+
+In live status, `focus` is 0 when the stronger rotation is inactive, 1 for moderate pressure or 2 for tight pressure. `peers` counts the other busy groups in rotation. Divide `lead100` by 100 for the lead group's CPU ceiling in percent. `ioBusy` counts groups with recent I/O bursts.
 
 [Game detection](../src/detect.h) · [Pressure logic](../src/pressure.h) · [Scheduling and recovery](../src/control.h) · [Window handling](../src/window.h)

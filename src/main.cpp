@@ -45,12 +45,13 @@ struct App {
         tray.update(warn||mode==Off?2:active?1:0,Str(TITLE)+L" | "+state+detail+(warn?L"\n部分功能受限，双击查看":L""));
         wchar_t status[768]{};
         StringCchPrintfW(status,ARRAYSIZE(status),
-            L"mode=%s active=%d game=%s lowered=%u limited=%u cap=%d denied=%u fallback=%u configError=%d guardError=%d restoreErrors=%u tray=%d threads=%u groups=%u jobError=%lu minimized=%d autoMin=%d psCount=%u psBudget100=%u psMax=%d maxCap=%d load=%d pressure=%d heavy=%u lead=%d fastMs=%u adaptive=%d stagger=%d mem=%d availMiB=%u win=%s tries=%u openFail=%u assignFail=%u fullFail=%u",
+            L"mode=%s active=%d game=%s lowered=%u limited=%u cap=%d denied=%u fallback=%u configError=%d guardError=%d restoreErrors=%u tray=%d threads=%u groups=%u jobError=%lu minimized=%d autoMin=%d psCount=%u psBudget100=%u psMax=%d maxCap=%d load=%d pressure=%d heavy=%u lead=%d fastMs=%u adaptive=%d stagger=%d mem=%d availMiB=%u win=%s tries=%u openFail=%u assignFail=%u fullFail=%u focus=%u peers=%u lead100=%u ioBusy=%u",
             mode==Off?L"off":mode==Force?L"on":L"auto",int(active),reason.empty()?L"-":reason.c_str(),
             stats.lowered,stats.capped,controller.effectiveCap(),stats.skipped,stats.limited,int(invalid),int(failed),restoreErrors,int(tray.shown),stats.threads,stats.groups,stats.error,
             int(controller.minimized()),int(autoMin()),stats.shells,stats.shellBudget,shellCap(),
             cap(),stats.load,stats.level,stats.heavy,stats.lead,active?watch.period():0u,int(cfg.adaptive),int(cfg.stagger),
-            stats.memLevel,stats.avail,win(),controller.attempts(),stats.openFail,stats.assignFail,stats.full);
+            stats.memLevel,stats.avail,win(),controller.attempts(),stats.openFail,stats.assignFail,stats.full,
+            stats.focus,stats.peers,stats.lead100,stats.ioBusy);
         SetWindowTextW(window,status);
         Str key=state+L"/"+std::to_wstring(cap())+L"/"+win();
         auto now=GetTickCount64();
@@ -77,7 +78,7 @@ struct App {
             if(controller.active()&&(reason.empty()||!controller.healthy()))release();
             failed=false;
             if(!reason.empty()){
-                if(controller.active()||controller.start(cap(),shellCap(),cfg.adaptive,cfg.stagger,cfg.memory)){
+                if(controller.active()||controller.start(cap(),shellCap(),cfg.adaptive,cfg.stagger,cfg.memory,cfg.memoryStagger)){
                     watched=classify(t,cfg);
                     watch.reset(watched,&t);
                     controller.updateWindow(watched,detector.gameId,autoMin()&&mode==Auto);
@@ -106,6 +107,7 @@ struct App {
         if(stats.memLevel||stats.avail){
             s+=L"\n可用内存　"+std::to_wstring(stats.avail)+L" MiB";
             s+=stats.memLevel==2?L"（紧张）":stats.memLevel?L"（偏低）":L"";
+            if(stats.focus)s+=L"\n内存错峰　1 组优先，另 "+std::to_wstring(stats.peers)+L" 组保留运行额度";
         }
         wchar_t shellInfo[180]{};
         StringCchPrintfW(shellInfo,ARRAYSIZE(shellInfo),

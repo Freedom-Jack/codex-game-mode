@@ -1,4 +1,14 @@
+#include "../src/base.h"
+// Hold only the memory reading constant in isolated controller tests.
+// No test switch, process injection or artificial RAM load in the tray app.
+static bool lowMemoryFixture=false;
+static BOOL testMemoryReading(LPMEMORYSTATUSEX m){
+    if(!lowMemoryFixture)return GlobalMemoryStatusEx(m);
+    m->ullTotalPhys=16ULL<<30;m->ullAvailPhys=1ULL<<30;return TRUE;
+}
+#define GlobalMemoryStatusEx testMemoryReading
 #include "../src/control.h"
+#undef GlobalMemoryStatusEx
 #include "../src/watch.h"
 static unsigned tests=0;
 #define CHECK(x) do{ ++tests; if(!(x)){std::printf("FAIL line %d, error %lu: %s\n",__LINE__,GetLastError(),#x);std::fflush(stdout);return 1;} }while(0)
@@ -73,6 +83,70 @@ int gamePolicy(){
             bound&=plan.tools*a+plan.standby*b+plan.shells*p<=r&&plan.shells*p<=limit;
         }
     CHECK(bound);
+    return 0;
+}
+int policyV14(){
+    Config cfg;
+    CHECK(SettingsReader(LR"({"dynamicDetection":true,"logEnabled":false,"extraGames":[],"excludeTools":[],"cpuCapPercent":15})").parse(cfg));
+    CHECK(cfg.memoryStagger);
+    CHECK(SettingsReader(LR"({"dynamicDetection":true,"logEnabled":false,"extraGames":[],"excludeTools":[],"cpuCapPercent":15,"memoryStagger":false})").parse(cfg));
+    CHECK(!cfg.memoryStagger);
+    CHECK(!SettingsReader(LR"({"dynamicDetection":true,"logEnabled":false,"extraGames":[],"excludeTools":[],"cpuCapPercent":15,"memoryStagger":0})").parse(cfg));
+    JobDemand d;
+    constexpr ULONGLONG mb=1ULL<<20;
+    d.observe(100*mb,0,1000);CHECK(!d.ioUntil);
+    d.observe(107*mb,0,2000);CHECK(!d.ioUntil);
+    d.observe(115*mb,0,3000);CHECK(d.ioUntil==4800);
+    d.observe(115*mb,16*mb,5000);CHECK(d.ioUntil==6800);
+    d.observe(0,0,6000);CHECK(!d.ioUntil);
+    d.observe(500*mb,0,10000);CHECK(!d.ioUntil);
+    CHECK(Rotation::window(2,2)==4500&&Rotation::window(1,2)==3600);
+    CHECK(Rotation::window(2,GROUPS)==900);
+    bool sh[GROUPS]{},busy[GROUPS]={true,true,true};
+    for(int level:{0,1,2}){
+        Rotation r;
+        int amounts[GROUPS]={166,166,166};
+        r.distribute(amounts,busy,sh,500,1000,true,level);
+        CHECK(r.lead==0&&amounts[1]==(level==2?21:level==1?56:83)&&amounts[2]==amounts[1]);
+        CHECK(amounts[0]+amounts[1]+amounts[2]==498);
+    }
+    Rotation r;
+    int a[GROUPS]={250,250};
+    r.distribute(a,busy,sh,500,1000,true,2);CHECK(a[0]==218+250&&a[1]==32);
+    int b[GROUPS]={250,250};
+    r.distribute(b,busy,sh,500,5499,true,2);CHECK(r.lead==0);
+    int c[GROUPS]={250,250};
+    r.distribute(c,busy,sh,500,5500,true,2);CHECK(r.lead==1&&c[0]==32);
+    int e[GROUPS]={250,0,250};
+    r.distribute(e,busy,sh,500,5600,true,2);CHECK(r.lead==2&&e[1]==0);
+    int alone[GROUPS]={500};
+    r.distribute(alone,busy,sh,500,5700,true,2);CHECK(r.lead==-1&&alone[0]==500);
+    bool sound=true;
+    for(int level:{1,2})for(int total:{500,800})for(int ps:{200,300,500})
+    for(int n=2;n<=GROUPS;++n)for(int shells=0;shells<=n;++shells)
+    for(int wait=0;wait<=GROUPS-n;++wait){
+        auto fair=shares(total,ps,n-shells,wait,shells);
+        Rotation rot;
+        auto step=Rotation::window(level,n);
+        sound&=step*n<=14400;
+        for(int j=0;j<n*2;++j){
+            bool h[GROUPS]{},shell[GROUPS]{};int amt[GROUPS]{},before=0;
+            for(int i=0;i<n+wait;++i){
+                h[i]=i<n;shell[i]=i<shells;
+                amt[i]=shell[i]?fair.shells:h[i]?fair.tools:fair.standby;
+                before+=amt[i];
+            }
+            rot.distribute(amt,h,shell,ps,1000+j*step,true,level);
+            int sum=0,ss=0;
+            for(int i=0;i<n+wait;++i){
+                sound&=amt[i]>0;
+                if(i>=n)sound&=amt[i]==fair.standby;
+                sum+=amt[i];if(shell[i])ss+=amt[i];
+            }
+            sound&=sum==before&&sum<=total&&ss<=ps&&rot.lead==j%n;
+        }
+    }
+    CHECK(sound);
     return 0;
 }
 int policyV13(){
@@ -368,6 +442,44 @@ int shellPolicy(const Str& exe){
     SetEvent(ps.stop.h);
     return 0;
 }
+int staggerTest(const Str& exe){
+    Worker a(exe),b(exe),c(exe),other(exe);
+    CHECK(a.proc&&b.proc&&c.proc&&other.proc);
+    BOOL originalMember=FALSE;
+    CHECK(IsProcessInJob(other.proc.h,nullptr,&originalMember));
+    auto targets=std::vector<Target>{a.target(),b.target(),c.target()};
+    Control ctl;
+    lowMemoryFixture=true;
+    for(bool focus:{false,true}){
+        CHECK(ctl.start(5,5,true,true,true,focus));
+        CHECK(ctl.update({}).memLevel==0);
+        Sleep(970);
+        Stats s=ctl.update(targets);
+        CHECK(s.capped==3&&s.groups==3&&s.memLevel==2&&ctl.effectiveCap()==5);
+        CHECK(focus?(s.focus==2&&s.peers==2&&s.lead100==456):(!s.focus&&!s.peers&&!s.lead100));
+        CHECK(!s.error&&!s.limited);
+        CHECK(GetThreadPriority(other.thread.h)==THREAD_PRIORITY_NORMAL);
+        BOOL member=FALSE;
+        CHECK(IsProcessInJob(other.proc.h,nullptr,&member)&&member==originalMember);
+        Sleep(1300);
+        auto quiet=ctl.update({},false);
+        CHECK(!quiet.focus&&quiet.lead==-1);
+        CHECK(ctl.stop()==0);
+        CHECK(GetThreadPriority(a.thread.h)==THREAD_PRIORITY_NORMAL);
+        CHECK(GetThreadPriority(b.thread.h)==THREAD_PRIORITY_NORMAL);
+        CHECK(GetThreadPriority(c.thread.h)==THREAD_PRIORITY_NORMAL);
+    }
+    CHECK(ctl.start(5,5,false,true,true,true));
+    auto fixed=ctl.update(targets);
+    CHECK(!fixed.memLevel&&!fixed.focus&&fixed.capped==3);
+    CHECK(!ctl.stop());
+    CHECK(ctl.start(0));
+    auto soft=ctl.update(targets);
+    CHECK(!soft.focus&&!soft.capped&&!soft.lead100);
+    CHECK(!ctl.stop());
+    lowMemoryFixture=false;
+    return 0;
+}
 int crashTest(const Str& exe){
     Worker w(exe);CHECK(w.proc);
     auto t=w.target();
@@ -390,11 +502,11 @@ int wmain(int argc,wchar_t** argv){
         }
         return 2;
     }
-    if(policy()||gamePolicy()||policyV12()||policyV13())return 1;
+    if(policy()||gamePolicy()||policyV12()||policyV13()||policyV14())return 1;
     Str dir=folder()+L"\\fixture-"+std::to_wstring(GetCurrentProcessId());
     CHECK(CreateDirectoryW(dir.c_str(),nullptr));
     Str exe=dir+L"\\pytest.exe";CHECK(CopyFileW(selfPath().c_str(),exe.c_str(),TRUE));
-    int rc=processes(exe)||capTest(exe)||crashTest(exe)||reusedSlots(exe)||shellPolicy(exe)||watchTest(exe)||bursts(exe);
+    int rc=processes(exe)||capTest(exe)||crashTest(exe)||reusedSlots(exe)||shellPolicy(exe)||watchTest(exe)||bursts(exe)||staggerTest(exe);
     DeleteFileW(exe.c_str());RemoveDirectoryW(dir.c_str());
     if(!rc)std::printf("PASS: %u checks\n",tests);
     return rc;

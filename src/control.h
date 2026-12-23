@@ -166,6 +166,7 @@ struct Guard {
 
 struct Stats {unsigned lowered=0,capped=0,skipped=0,limited=0,threads=0,groups=0;DWORD error=0;unsigned shells=0,shellBudget=0,heavy=0;int lead=-1,load=-1,level=0,memLevel=0;
     unsigned avail=0,openFail=0,assignFail=0,full=0;
+    unsigned focus=0,peers=0,lead100=0,ioBusy=0;
 };
 
 // Amounts are in hundredths of a percent of machine capacity. A busy shell
@@ -194,6 +195,8 @@ class Control {
     Pressure pressure;
     MemoryPressure memory;
     bool memoryAware=true;
+    bool memoryStagger=true;
+    JobDemand demand[GROUPS]{};
     Rotation rotation;
     bool adaptive=true,stagger=true;
     bool shellGroup[GROUPS]{};
@@ -219,6 +222,8 @@ class Control {
             auto fresh=freshJob();
             if(fresh&&guard.replaceEmpty(i,fresh.h)){
                 jobs[i]=std::move(fresh);allocated[i]=0;occupied[i]=false;freed=true;
+                demand[i]={};
+                if(rotation.lead==i)rotation.lead=-1;
             }
         }
         return freed;
@@ -289,6 +294,11 @@ class Control {
     void allocate(Stats& s){
         if(!capReady)return;
         const ULONGLONG now=GetTickCount64();
+        if(memoryAware){
+            memory.sample(now);
+            s.avail=memory.available;s.memLevel=memory.level;
+        }
+        const int level=memoryStagger?memory.level:0;
         bool busy[GROUPS]{},hot[GROUPS]{},heavy[GROUPS]{};
         for(auto& it:items){
             auto& x=it.second;if(x.group<0)continue;
@@ -298,8 +308,19 @@ class Control {
             if(GetProcessTimes(x.proc.h,&start,&end,&k,&u)){
                 Stamp cpu=ftime(k)+ftime(u);
                 Stamp delta=cpu>=x.previous?cpu-x.previous:0;
-                if(!x.hotUntil)x.hotUntil=now+1800;
-                if(x.previous&&delta>=(x.id.powerShell?150000u:80000u)){
+                if(!x.hotUntil){
+                    x.hotUntil=now+1800;
+                    // Stagger simultaneous compiler starts before the second
+                    // CPU reading. Metered hosts have a separate admission test.
+                    if(level&&x.id.role==Role::Tool&&!x.id.metered)
+                        x.heavyUntil=now+1200;
+                }
+                if(level&&(!x.previous||delta>=20000u))
+                    demand[slot].progressUntil=now+1200;
+                // A throttled peer can stay below the original busy threshold
+                // even when fully runnable. Do not drop it out of rotation.
+                const bool progressing=level&&x.heavyUntil>now&&delta>=20000u;
+                if(x.previous&&(progressing||delta>=(x.id.powerShell?150000u:80000u))){
                     x.hotUntil=now+2400;
                     if(delta>=300000||x.heavyUntil>now)x.heavyUntil=now+2400;
                 }
@@ -309,7 +330,21 @@ class Control {
             if(now<x.heavyUntil)heavy[slot]=true;
         }
         int activeTools=0,waiting=0,shells=0;
-        for(int i=0;i<GROUPS;++i)if(busy[i]){
+        for(int i=0;i<GROUPS;++i){
+            if(!busy[i]||!level)demand[i]={};
+            if(!busy[i])continue;
+            if(level){
+                auto& d=demand[i];
+                d.sample(jobs[i].h,now);
+                if(now<d.ioUntil){hot[i]=heavy[i]=true;++s.ioBusy;}
+                // Hand off early if the leader blocks waiting on another job.
+                if(heavy[i]&&d.progressUntil&&now>=d.progressUntil&&now>=d.ioUntil){
+                    heavy[i]=false;
+                    // A cold shell has no quota. Keep its normal grace period
+                    // instead of dropping the cap on the first quiet sample.
+                    if(!shellGroup[i])hot[i]=false;
+                }
+            }
             if(shellGroup[i]){if(hot[i])++shells;}
             else if(hot[i])++activeTools;
             else ++waiting;
@@ -318,11 +353,7 @@ class Control {
         if(adaptive)pressure.sample(now);
         s.level=pressure.level;s.load=pressure.load;
         current=adaptive?pressure.budget(rate,int(s.heavy)):rate;
-        if(memoryAware){
-            memory.sample(now);
-            s.avail=memory.available;s.memLevel=memory.level;
-            current=memory.limit(current);
-        }
+        if(memoryAware)current=memory.limit(current);
         auto plan=shares(current*100,shellRate*100,activeTools,waiting,shells);
         int amount[GROUPS]{};
         for(int i=0;i<GROUPS;++i){
@@ -330,8 +361,12 @@ class Control {
                       hot[i]?plan.tools:plan.standby;
             heavy[i]=hot[i]&&heavy[i];
         }
-        if(stagger)rotation.distribute(amount,heavy,shellGroup,shellRate*100,now,memory.level>0);
+        if(stagger)rotation.distribute(amount,heavy,shellGroup,shellRate*100,now,memory.level>0,level);
         s.lead=rotation.lead;
+        if(level&&s.lead>=0){
+            s.focus=unsigned(level);s.peers=s.heavy-1;
+            s.lead100=unsigned(amount[s.lead]);
+        }
         // Shrink before expanding, including on leader handoff.
         for(int pass=0;pass<2;++pass)for(int i=0;i<GROUPS;++i){
             if(!jobs[i])continue;
@@ -416,9 +451,11 @@ public:
         if(allow)display.tick(guard.state->desktop,targets,game);
         else if(guard.state->desktop.handle)restoreDesktop(guard.state->desktop);
     }
-    bool start(int cap,int shellCap=5,bool dynamic=true,bool rotate=true,bool lowMemory=true){
+    bool start(int cap,int shellCap=5,bool dynamic=true,bool rotate=true,bool lowMemory=true,bool focus=true){
         if(enabled)return healthy();
         pressure=Pressure{};memory=MemoryPressure{};memoryAware=dynamic&&lowMemory;
+        memoryStagger=focus&&memoryAware&&rotate;
+        for(auto& d:demand)d={};
         rotation=Rotation{};adaptive=dynamic;stagger=rotate;
         rate=current=cap;shellRate=std::min(cap,shellCap);jobError=0;display=DesktopPolicy{};
         if(cap){
@@ -492,7 +529,7 @@ public:
                 if(!s.error)s.error=x.retry.error;
             }
         }
-        if(!capReady)s.error=jobError;
+        if(!capReady){s.error=jobError;s.focus=s.peers=s.lead100=0;s.lead=-1;}
         return s;
     }
     unsigned stop(){
