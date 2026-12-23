@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 246" width="1200" height="246" role="img" aria-labelledby="title">
+  <title id="title">Codex Game Mode · Windows x64</title>
+  <defs>
+    <linearGradient id="back" x2="1" y2=".18">
+      <stop stop-color="#0b1320"/><stop offset="1" stop-color="#123837"/>
+    </linearGradient>
+    <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1.2" fill="#82ffe3" opacity=".18"/>
+    </pattern>
+    <linearGradient id="edge"><stop stop-color="#12bbae"/><stop offset="1" stop-color="#88ffb4"/></linearGradient>
+  </defs>
+  <rect width="1200" height="246" rx="22" fill="url(#back)"/>
+  <rect x="700" width="500" height="246" rx="22" fill="url(#grid)"/>
+  <g fill="none" stroke="url(#edge)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M740 159h86l32-35 57 0 32-72h55" opacity=".32"/>
+    <path d="M711 182h129l31-33h42l15 26 39-87h22l33 60h115"/>
+    <path d="M799 207h52l30-30h20m49 26h77l32-32h78" opacity=".32"/>
+  </g>
+  <circle cx="1138" cy="148" r="7" fill="#73ffc4"/>
+  <rect x="58" y="65" width="116" height="116" rx="32" fill="url(#edge)"/>
+  <path d="M82 123h34m-17-17v34" fill="none" stroke="#0b1923" stroke-width="12" stroke-linecap="round"/>
+  <g fill="#0b1923"><circle cx="133" cy="134" r="8"/><circle cx="148" cy="112" r="8"/></g>
+  <g font-family="Segoe UI,Arial,sans-serif">
+    <text x="213" y="82" font-size="16" font-weight="600" fill="#68f6cb" letter-spacing="4">WINDOWS  /  X64</text>
+    <text x="209" y="148" font-size="60" font-weight="700" letter-spacing="-2" fill="#f5fcff">Codex Game Mode</text>
+    <text x="213" y="185" font-size="21" fill="#b2c7d2">Give the game priority. Keep the build running.</text>
+  </g>
+</svg>

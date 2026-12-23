@@ -1,0 +1,7 @@
+{
+  "dynamicDetection": true,
+  "cpuCapPercent": 15,
+  "extraGames": [],
+  "excludeTools": [],
+  "logEnabled": true
+}
