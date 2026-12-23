@@ -35,7 +35,8 @@ inline DWORD windowPid(HWND h){DWORD id=0;if(h)GetWindowThreadProcessId(h,&id);r
 struct Detector {
     steam::Catalog library;
     HWND dynamicWindow=nullptr;
-    DWORD dynamicId=0;
+    DWORD dynamicId=0,gameId=0;
+    Str found(DWORD id,const wchar_t* name){gameId=id;return name;}
     // Title is inspected only for the ambiguous UE executable, never logged.
     static BOOL CALLBACK matchWindow(HWND w,LPARAM arg){
         if(windowPid(w)==DWORD(arg)&&IsWindowVisible(w)){
@@ -45,21 +46,22 @@ struct Detector {
         return TRUE;
     }
     Str detect(const Table& t,const Config& cfg){
+        gameId=0;
         for(auto& p:t){
-            if(p.name==L"azurpromilia.exe"&&sameSession(p.id))return L"蓝色星原";
+            if(p.name==L"azurpromilia.exe"&&sameSession(p.id))return found(p.id,L"蓝色星原");
             if(p.name==L"client-win64-shipping.exe"&&sameSession(p.id)){
                 auto parent=findProc(t,p.pp);
-                if(parent&&wuIdentity(parent->name,L"",L""))return L"鸣潮";
+                if(parent&&wuIdentity(parent->name,L"",L""))return found(p.id,L"鸣潮");
                 Handle query(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,p.id));
                 if((query&&wuIdentity(L"",lower(pathOf(query.h)),L""))||
-                   !EnumWindows(matchWindow,LPARAM(p.id)))return L"鸣潮";
+                   !EnumWindows(matchWindow,LPARAM(p.id)))return found(p.id,L"鸣潮");
             }
-            if(contains(cfg.games,p.name)&&sameSession(p.id))return L"自定义游戏";
+            if(contains(cfg.games,p.name)&&sameSession(p.id))return found(p.id,L"自定义游戏");
         }
         if(!cfg.dynamic){dynamicWindow=nullptr;return L"";}
-        if(library.active())return L"Steam 游戏";
+        if(library.active())return found(library.id,L"Steam 游戏");
         // Keep protection when the user Alt-Tabs. A new window needs a new full-screen match.
-        if(dynamicWindow&&windowPid(dynamicWindow)==dynamicId&&findProc(t,dynamicId))return L"全屏游戏";
+        if(dynamicWindow&&windowPid(dynamicWindow)==dynamicId&&findProc(t,dynamicId))return found(dynamicId,L"全屏游戏");
         dynamicWindow=nullptr;
         HWND w=GetForegroundWindow();DWORD pid=windowPid(w);
         if(!w||!pid||!IsWindowVisible(w)||IsIconic(w))return L"";
@@ -70,7 +72,7 @@ struct Detector {
         RECT r{};MONITORINFO mi{};mi.cbSize=sizeof(mi);
         if(!GetWindowRect(w,&r)||!GetMonitorInfoW(MonitorFromWindow(w,MONITOR_DEFAULTTONULL),&mi)||
            !coversMonitor(r,mi.rcMonitor))return L"";
-        dynamicWindow=w;dynamicId=pid;return L"全屏游戏";
+        dynamicWindow=w;dynamicId=pid;return found(dynamicId,L"全屏游戏");
     }
 };
 
@@ -101,7 +103,8 @@ inline Role childRole(Role parent,const Str& name){
     if(contains(helper,name))return Role::Helper;
     return Role::None; // Unknown branches (including pythonw, browsers, services) stop here.
 }
-struct Target {DWORD pid; Stamp start;Role role;bool metered=false;};
+inline bool powerShellImage(const Str& n){return n==L"pwsh.exe"||n==L"powershell.exe";}
+struct Target {DWORD pid; Stamp start;Role role;bool metered=false;bool powerShell=false;};
 inline std::vector<Target> descendants(const Table& t,const Config& cfg,std::vector<Target> out){
     for(size_t i=0;i<out.size()&&out.size()<384;++i){
         const auto parent=out[i];
@@ -114,7 +117,7 @@ inline std::vector<Target> descendants(const Table& t,const Config& cfg,std::vec
             // Reject PID reuse and snapshot races. Do not traverse unrelated branches.
             if(start<parent.start||basenameOf(lower(pathOf(h.h)))!=p.name)continue;
             if(std::none_of(out.begin(),out.end(),[&](const Target& a){return a.pid==p.id;}))
-                out.push_back({p.id,start,r,p.name==L"python.exe"||p.name==L"node.exe"||p.name==L"uv.exe"});
+                out.push_back({p.id,start,r,p.name==L"python.exe"||p.name==L"node.exe"||p.name==L"uv.exe",r==Role::Shell&&powerShellImage(p.name)});
         }
     }
     out.erase(std::remove_if(out.begin(),out.end(),[&](const Target& a){

@@ -1,6 +1,8 @@
 {
   "dynamicDetection": true,
   "cpuCapPercent": 15,
+  "powerShellCapPercent": 5,
+  "minimizeCodex": true,
   "extraGames": [],
   "excludeTools": [],
   "logEnabled": true

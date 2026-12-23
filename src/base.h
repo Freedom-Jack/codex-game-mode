@@ -57,8 +57,8 @@ inline bool writeBytes(HANDLE f,const std::string& s){
     DWORD n=0;return WriteFile(f,s.data(),DWORD(s.size()),&n,nullptr)&&n==s.size();
 }
 struct Config {
-    bool dynamic=true,log=true;
-    int cap=15;
+    bool dynamic=true,log=true,minimize=true;
+    int cap=15,shellCap=5;
     Names games,excluded;
 };
 // Deliberately small schema. Invalid settings never replace the last good config.
@@ -110,20 +110,30 @@ public:
             else if(key==L"logEnabled"){if(!flag(t.log))return false;}
             else if(key==L"extraGames"){if(!list(t.games))return false;}
             else if(key==L"excludeTools"){if(!list(t.excluded))return false;}
-            else if(key==L"cpuCapPercent"){
+            else if(key==L"minimizeCodex"){if(!flag(t.minimize))return false;}
+            else if(key==L"cpuCapPercent"||key==L"powerShellCapPercent"){
                 while(i<s.size()&&iswspace(s[i]))++i;
                 size_t start=i;int n=0;
                 while(i<s.size()&&s[i]>='0'&&s[i]<='9'){
                     if(i-start>=2)return false;
                     n=n*10+s[i++]-'0';
                 }
-                if(i==start||(i-start>1&&s[start]=='0')||(n!=0&&(n<5||n>80)))return false;
-                t.cap=n;
+                if(i==start||(i-start>1&&s[start]=='0')||n>80)return false;
+                if(key==L"cpuCapPercent"){
+                    if(n>0&&n<5)return false;
+                    t.cap=n;
+                }else{
+                    if(n>0&&(n<2||n>40))return false;
+                    t.shellCap=n;
+                }
             }else return false;
         }while(take(','));
         if(!take('}'))return false;
         while(i<s.size()&&iswspace(s[i]))++i;
-        if(i!=s.size()||seen.size()!=5)return false;
+        if(i!=s.size())return false;
+        // Accept unmodified v1.0 settings. Never accept a truncated base profile.
+        for(auto k:{L"dynamicDetection",L"logEnabled",L"cpuCapPercent",L"extraGames",L"excludeTools"})
+            if(!contains(seen,k))return false;
         out=std::move(t);return true;
     }
 };

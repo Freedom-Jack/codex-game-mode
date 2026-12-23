@@ -35,6 +35,45 @@ int worker(int argc,wchar_t** args){
     }
     return 0;
 }
+int gamePolicy(){
+    Config settings;
+    CHECK(SettingsReader(LR"({"dynamicDetection":true,"logEnabled":false,"extraGames":[],"excludeTools":[],"cpuCapPercent":15})").parse(settings));
+    CHECK(settings.minimize&&settings.shellCap==5);
+    CHECK(SettingsReader(LR"({"dynamicDetection":true,"logEnabled":true,"extraGames":[],"excludeTools":[],"cpuCapPercent":15,"minimizeCodex":false,"powerShellCapPercent":0})").parse(settings));
+    CHECK(!settings.minimize&&!settings.shellCap);
+    CHECK(!SettingsReader(LR"({"dynamicDetection":true,"logEnabled":true,"extraGames":[],"excludeTools":[],"cpuCapPercent":15,"minimizeCodex":true,"powerShellCapPercent":1})").parse(settings));
+    CHECK(!SettingsReader(LR"({"minimizeCodex":true,"logEnabled":true,"extraGames":[],"excludeTools":[],"cpuCapPercent":15})").parse(settings));
+    FocusGate gate;
+    CHECK(!gate.ready(0,0,100));
+    CHECK(!gate.ready(1,2,1000));
+    CHECK(!gate.ready(1,1,1100));
+    CHECK(!gate.ready(1,1,2200));
+    CHECK(!gate.ready(1,2,2400));
+    CHECK(!gate.ready(1,1,4000));
+    CHECK(gate.ready(1,1,5800));
+    CHECK(!gate.ready(1,1,8000));
+    CHECK(!gate.ready(1,2,10000)&&!gate.ready(1,1,12000));
+    CHECK(powerShellImage(L"pwsh.exe")&&powerShellImage(L"powershell.exe"));
+    CHECK(!powerShellImage(L"cmd.exe")&&!powerShellImage(L"bash.exe"));
+    CHECK(childRole(Role::None,L"pwsh.exe")==Role::None);
+    CHECK(childRole(Role::Desktop,L"pwsh.exe")==Role::None);
+    CHECK(childRole(Role::Shell,L"pythonw.exe")==Role::None);
+    CHECK(!sustained(1400000,5000000,true));
+    CHECK(!sustained(1500000,18000000,true));
+    CHECK(sustained(5000000,18000000,true));
+    CHECK(shares(1500,500,0,0,1).shells==500);
+    CHECK(shares(1500,500,1,0,1).tools==1000);
+    CHECK(shares(1500,500,0,0,3).shells==166);
+    CHECK(shares(1500,0,1,0,2).shells==0);
+    bool bound=true;
+    for(int r:{500,1500,8000})for(int limit:{0,200,500,4000})
+        for(int a=0;a<=GROUPS;a++)for(int b=0;b<=GROUPS-a;b++)for(int p=0;p<=GROUPS-a-b;p++){
+            const auto plan=shares(r,limit,a,b,p);
+            bound&=plan.tools*a+plan.standby*b+plan.shells*p<=r&&plan.shells*p<=limit;
+        }
+    CHECK(bound);
+    return 0;
+}
 int policy(){
     auto libs=steam::fields(LR"("libraryfolders" { "0" { "path" "C:\\Steam" "apps" { "path" "not-a-library" } } "1" { "path" "D:\\Games" } })",L"path",2);
     CHECK(libs.size()==2&&libs[0]==L"C:\\Steam"&&libs[1]==L"D:\\Games");
@@ -148,6 +187,31 @@ int reusedSlots(const Str& exe){
     CHECK(GetThreadPriority(quiet.thread.h)==THREAD_PRIORITY_NORMAL);
     return 0;
 }
+int shellPolicy(const Str& exe){
+    Worker ps(exe),compiler(exe);
+    CHECK(ps.proc&&compiler.proc);
+    auto t=ps.target();t.role=Role::Shell;t.powerShell=true;
+    Control c;CHECK(c.start(15,5));
+    Stats state=c.update({t,compiler.target()});
+    CHECK(state.shells==0&&state.capped==1);
+    CHECK(c.stop()==0);
+    CHECK(c.start(15,0));
+    CHECK(c.update({t}).capped==0);
+    CHECK(c.stop()==0);
+    CHECK(c.start(15,5));
+    SetEvent(ps.burn.h);
+    Sleep(430);
+    state=c.update({t,compiler.target()});
+    for(int j=0;j<8&&!state.shells;j++){
+        Sleep(230);state=c.update({t,compiler.target()});
+    }
+    CHECK(state.shells==1&&state.capped==2&&state.groups==2&&state.shellBudget==500);
+    CHECK(GetPriorityClass(ps.proc.h)==NORMAL_PRIORITY_CLASS);
+    CHECK(c.stop()==0);
+    CHECK(GetThreadPriority(ps.thread.h)==THREAD_PRIORITY_NORMAL);
+    SetEvent(ps.stop.h);
+    return 0;
+}
 int crashTest(const Str& exe){
     Worker w(exe);CHECK(w.proc);
     auto t=w.target();
@@ -170,11 +234,11 @@ int wmain(int argc,wchar_t** argv){
         }
         return 2;
     }
-    if(policy())return 1;
+    if(policy()||gamePolicy())return 1;
     Str dir=folder()+L"\\fixture-"+std::to_wstring(GetCurrentProcessId());
     CHECK(CreateDirectoryW(dir.c_str(),nullptr));
     Str exe=dir+L"\\pytest.exe";CHECK(CopyFileW(selfPath().c_str(),exe.c_str(),TRUE));
-    int rc=processes(exe)||capTest(exe)||crashTest(exe)||reusedSlots(exe);
+    int rc=processes(exe)||capTest(exe)||crashTest(exe)||reusedSlots(exe)||shellPolicy(exe);
     DeleteFileW(exe.c_str());RemoveDirectoryW(dir.c_str());
     if(!rc)std::printf("PASS: %u checks\n",tests);
     return rc;
